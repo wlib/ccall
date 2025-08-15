@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Zero-UI WebRTC Mesh</title>
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <style>
+      :root {
+        color-scheme: light dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html,
+      body {
+        height: 100%;
+      }
+      body {
+        margin: 0;
+        font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+        display: grid;
+        grid-template-rows: auto 1fr;
+        gap: 12px;
+        padding: 12px;
+      }
+      header {
+        display: grid;
+        grid-template-columns: 1fr auto;
+        align-items: center;
+        gap: 12px;
+      }
+      .status {
+        font-size: 14px;
+        opacity: 0.8;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(
+          auto-fit,
+          minmax(min(320px, 100%), 1fr)
+        );
+        gap: 12px;
+        align-content: start;
+      }
+      video {
+        width: 100%;
+        aspect-ratio: 16 / 9;
+        background: #000;
+        border-radius: 8px;
+        object-fit: cover;
+      }
+      .local {
+        outline: 2px solid #4caf50;
+      }
+      .remote {
+        outline: 2px solid #2196f3;
+      }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        padding: 6px 10px;
+        border-radius: 999px;
+        font-size: 12px;
+        background: color-mix(in oklab, canvas, canvastext 12%);
+      }
+      .hidden {
+        display: none !important;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <div class="status" id="status">Connecting…</div>
+      <div class="pill">
+        Room:
+        <span id="room"></span>
+      </div>
+    </header>
+    <main class="grid" id="videos"></main>
+
+    <script type="module">
+      const qs = (s) => document.querySelector(s);
+      const statusEl = qs('#status');
+      const roomEl = qs('#room');
+      const videosEl = qs('#videos');
+
+      const roomId = (() => {
+        const m = location.pathname.match(/^\/c\/([^/?#]+)/);
+        return m ? decodeURIComponent(m[1]) : '';
+      })();
+
+      roomEl.textContent = roomId || '(none)';
+      const setStatus = (msg) => {
+        statusEl.textContent = msg;
+        console.log('[status]', msg);
+      };
+
+      // ICE servers (stun only) as provided
+      const rtcConfig = {
+        iceServers: [
+          {
+            urls: [
+              'stun:stun.l.google.com:19302',
+              'stun:global.stun.twilio.com:3478',
+              'stun:stun.cloudflare.com:3478',
+              'stun:stun.services.mozilla.com:3478'
+            ]
+          }
+        ]
+      };
+
+      // Local media
+      const localStream = await navigator.mediaDevices
+        .getUserMedia({
+          video: true,
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true
+          }
+        })
+        .catch((err) => {
+          console.error('getUserMedia failed', err);
+          setStatus(
+            'Failed to get camera/mic. Check permissions and try again.'
+          );
+          throw err;
+        });
+
+      // Add local video to grid
+      const localVideo = document.createElement('video');
+      localVideo.className = 'local';
+      localVideo.muted = true;
+      localVideo.autoplay = true;
+      localVideo.playsInline = true;
+      localVideo.srcObject = localStream;
+      videosEl.append(localVideo);
+
+      // Signaling via WebSocket
+      const wsUrl =
+        (location.protocol === 'https:' ? 'wss://' : 'ws://') +
+        location.host +
+        `/ws/${encodeURIComponent(roomId)}`;
+      const ws = new WebSocket(wsUrl);
+
+      let myId = '';
+      const pcs = new Map(); // remoteId -> RTCPeerConnection
+      const remoteVideos = new Map(); // remoteId -> HTMLVideoElement
+
+      function ensureVideo(remoteId) {
+        if (remoteVideos.has(remoteId)) return remoteVideos.get(remoteId);
+        const v = document.createElement('video');
+        v.dataset.peer = remoteId;
+        v.className = 'remote';
+        v.autoplay = true;
+        v.playsInline = true;
+        videosEl.append(v);
+        remoteVideos.set(remoteId, v);
+        return v;
+      }
+
+      function removeRemote(remoteId) {
+        const pc = pcs.get(remoteId);
+        if (pc) {
+          pcs.delete(remoteId);
+          try {
+            pc.getSenders().forEach((s) => s.track && s.track.stop());
+          } catch {}
+          try {
+            pc.close();
+          } catch {}
+        }
+        const v = remoteVideos.get(remoteId);
+        if (v) {
+          remoteVideos.delete(remoteId);
+          v.srcObject = null;
+          v.remove();
+        }
+        updatePeerCount();
+      }
+
+      function updatePeerCount() {
+        const n = pcs.size;
+        const s =
+          n === 0 ? 'No peers connected' : n === 1 ? '1 peer' : `${n} peers`;
+        setStatus(`Connected as ${myId || '…'} • ${s}`);
+      }
+
+      function send(msg) {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify(msg));
+        }
+      }
+
+      function makePc(remoteId) {
+        if (pcs.has(remoteId)) return pcs.get(remoteId);
+
+        const pc = new RTCPeerConnection(rtcConfig);
+        pcs.set(remoteId, pc);
+
+        // Add all local tracks
+        for (const track of localStream.getTracks()) {
+          pc.addTrack(track, localStream);
+        }
+
+        // Remote media
+        pc.addEventListener('track', (e) => {
+          const stream = e.streams[0];
+          if (!stream) return;
+          const v = ensureVideo(remoteId);
+          if (v.srcObject !== stream) {
+            v.srcObject = stream;
+          }
+        });
+
+        // Trickle ICE
+        pc.addEventListener('icecandidate', (e) => {
+          if (e.candidate) {
+            send({
+              type: 'ice',
+              to: remoteId,
+              candidate: e.candidate
+            });
+          }
+        });
+
+        pc.addEventListener('connectionstatechange', () => {
+          console.log(
+            `[pc ${myId}->${remoteId}] state`,
+            pc.connectionState
+          );
+          if (
+            pc.connectionState === 'failed' ||
+            pc.connectionState === 'closed' ||
+            pc.connectionState === 'disconnected'
+          ) {
+            // Give it a moment before cleanup in case of transient blips
+            setTimeout(() => {
+              if (
+                pc.connectionState === 'failed' ||
+                pc.connectionState === 'closed'
+              ) {
+                removeRemote(remoteId);
+              }
+            }, 2000);
+          }
+          updatePeerCount();
+        });
+
+        pc.addEventListener('icecandidateerror', (e) => {
+          console.warn(
+            `[pc ${myId}->${remoteId}] ICE candidate error`,
+            e
+          );
+        });
+
+        return pc;
+      }
+
+      async function startOffer(remoteId) {
+        const pc = makePc(remoteId);
+        // Optional: create a datachannel to ensure negotiation starts
+        pc.createDataChannel('dc');
+
+        const offer = await pc.createOffer();
+        await pc.setLocalDescription(offer);
+        send({
+          type: 'sdp',
+          to: remoteId,
+          description: pc.localDescription
+        });
+      }
+
+      async function handleSdp(from, description) {
+        const pc = makePc(from);
+        if (description.type === 'offer') {
+          await pc.setRemoteDescription(description);
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          send({
+            type: 'sdp',
+            to: from,
+            description: pc.localDescription
+          });
+        } else if (description.type === 'answer') {
+          await pc.setRemoteDescription(description);
+        }
+      }
+
+      async function handleIce(from, candidate) {
+        const pc = pcs.get(from) || makePc(from);
+        try {
+          await pc.addIceCandidate(candidate);
+        } catch (err) {
+          console.warn('addIceCandidate error', err);
+        }
+      }
+
+      ws.addEventListener('open', () => {
+        setStatus('Signaling connected. Waiting for welcome…');
+      });
+
+      ws.addEventListener('message', async (ev) => {
+        let msg;
+        try {
+          msg = JSON.parse(ev.data);
+        } catch {
+          return;
+        }
+
+        switch (msg.type) {
+          case 'welcome': {
+            myId = msg.id;
+            setStatus(`Joined room. Your id: ${myId}`);
+            // Initiate offers to existing peers deterministically
+            for (const peerId of msg.peers || []) {
+              if (myId < peerId) {
+                startOffer(peerId);
+              }
+            }
+            updatePeerCount();
+            break;
+          }
+          case 'peer-join': {
+            const peerId = msg.id;
+            // Only the lower-id peer starts the offer
+            if (myId < peerId) {
+              startOffer(peerId);
+            }
+            break;
+          }
+          case 'peer-leave': {
+            removeRemote(msg.id);
+            break;
+          }
+          case 'sdp': {
+            await handleSdp(msg.from, msg.description);
+            break;
+          }
+          case 'ice': {
+            await handleIce(msg.from, msg.candidate);
+            break;
+          }
+        }
+      });
+
+      ws.addEventListener('close', () => {
+        setStatus('Signaling closed.');
+      });
+      ws.addEventListener('error', () => {
+        setStatus('Signaling error.');
+      });
+
+      // Keepalive pings to prevent idle timeouts
+      const pingIv = setInterval(() => {
+        send({ type: 'ping' });
+      }, 20000);
+
+      window.addEventListener('beforeunload', () => {
+        clearInterval(pingIv);
+        try {
+          ws.close();
+        } catch {}
+        for (const [id] of pcs) removeRemote(id);
+        localStream.getTracks().forEach((t) => t.stop());
+      });
+    </script>
+  </body>
+</html>
