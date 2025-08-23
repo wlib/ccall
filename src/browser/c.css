@@ -1,13 +1,16 @@
 :root {
   color-scheme: light dark;
 }
+
 * {
   box-sizing: border-box;
 }
+
 html,
 body {
   height: 100%;
 }
+
 body {
   margin: 0;
   font-family:
@@ -21,12 +24,14 @@ body {
   gap: 12px;
   padding: 12px;
 }
+
 header {
   display: grid;
   grid-template-columns: 1fr auto;
   align-items: center;
   gap: 12px;
 }
+
 .status {
   font-size: 14px;
   opacity: 0.8;
@@ -34,26 +39,28 @@ header {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr));
-  gap: 12px;
-  align-content: start;
+
+main {
+  video {
+    background: black;
+    border-radius: 8px;
+    --transition-time: 0.5s;
+    transition:
+      left var(--transition-time) ease-in-out,
+      top var(--transition-time) ease-in-out,
+      width var(--transition-time) ease-in-out,
+      height var(--transition-time) ease-in-out;
+
+    &.self {
+      transform: scaleX(-1);
+      outline: 2px solid #4caf50;
+    }
+    &:not(.self) {
+      outline: 2px solid #2196f3;
+    }
+  }
 }
-video {
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  background: #000;
-  border-radius: 8px;
-  object-fit: cover;
-}
-.local {
-  transform: scaleX(-1);
-  outline: 2px solid #4caf50;
-}
-.remote {
-  outline: 2px solid #2196f3;
-}
+
 .pill {
   display: inline-flex;
   align-items: center;
@@ -62,7 +69,4 @@ video {
   border-radius: 999px;
   font-size: 12px;
   background: color-mix(in oklab, canvas, canvastext 12%);
-}
-.hidden {
-  display: none !important;
 }

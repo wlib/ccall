@@ -1,9 +1,15 @@
 import PartySocket from "partysocket"
 import type { ClientMessage, ServerMessage } from "../common/messages"
+import { VideoLayoutManager } from "./layout"
 
 const statusEl = document.querySelector("#status")!
 const roomEl = document.querySelector("#room")!
-const videosEl = document.querySelector("#videos")!
+const mainEl = document.querySelector("main")!
+
+const layoutManager = new VideoLayoutManager()
+const videosEl = layoutManager.container
+videosEl.id = "videos"
+mainEl.append(videosEl)
 
 const url = new URL(location.href)
 
@@ -55,14 +61,7 @@ const localStream = await navigator.mediaDevices
     throw err
   })
 
-// Add local video to grid
-const localVideo = document.createElement("video")
-localVideo.className = "local"
-localVideo.muted = true
-localVideo.autoplay = true
-localVideo.playsInline = true
-localVideo.srcObject = localStream
-videosEl.append(localVideo)
+layoutManager.addStream(localStream, { isSelf: true })
 
 const ws = new PartySocket({
   host: location.host,
@@ -72,38 +71,14 @@ const ws = new PartySocket({
 
 let myId = ""
 const pcs = new Map<string, RTCPeerConnection>() // remoteId -> RTCPeerConnection
-const remoteVideos = new Map<string, HTMLVideoElement>() // remoteId -> HTMLVideoElement
-
-function ensureVideo(remoteId: string) {
-  if (remoteVideos.has(remoteId)) return remoteVideos.get(remoteId)!
-  const v = document.createElement("video")
-  v.dataset.peer = remoteId
-  v.className = "remote"
-  v.autoplay = true
-  v.playsInline = true
-  videosEl.append(v)
-  remoteVideos.set(remoteId, v)
-  return v
-}
 
 function removeRemote(remoteId: string) {
-  if (remoteId === myId) return
-
   const pc = pcs.get(remoteId)
   if (pc) {
     pcs.delete(remoteId)
     try {
-      pc.getSenders().forEach(s => s.track && s.track.stop())
-    } catch {}
-    try {
       pc.close()
     } catch {}
-  }
-  const v = remoteVideos.get(remoteId)
-  if (v) {
-    remoteVideos.delete(remoteId)
-    v.srcObject = null
-    v.remove()
   }
   updatePeerCount()
 }
@@ -135,10 +110,7 @@ function makePc(remoteId: string) {
   pc.addEventListener("track", e => {
     const stream = e.streams[0]
     if (!stream) return
-    const v = ensureVideo(remoteId)
-    if (v.srcObject !== stream) {
-      v.srcObject = stream
-    }
+    layoutManager.addStream(stream)
   })
 
   // Trickle ICE
