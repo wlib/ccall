@@ -2,6 +2,10 @@ import PartySocket from "partysocket"
 import type { ClientMessage, ServerMessage } from "../common/messages"
 import { VideoLayoutManager } from "./layout"
 
+navigator.serviceWorker.register("/sw.js").then(async () => {
+  await Notification.requestPermission()
+})
+
 const statusEl = document.querySelector("#status")!
 const roomEl = document.querySelector("#room")!
 const mainEl = document.querySelector("main")!
@@ -138,6 +142,14 @@ function makePc(remoteId: string) {
         }
       }, 2000)
     }
+
+    if (Notification.permission === "granted") {
+      new Notification("📞 Peer connected", {
+        silent: false,
+        requireInteraction: true
+      })
+    }
+
     updatePeerCount()
   })
 
