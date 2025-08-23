@@ -1,13 +1,36 @@
 {
-	"name": "call",
-	"version": "0.0.0",
-	"private": true,
-	"scripts": {
-		"deploy": "wrangler deploy",
-		"dev": "wrangler dev",
-		"start": "wrangler dev"
-	},
-	"devDependencies": {
-		"wrangler": "^4.30.0"
-	}
+  "name": "call",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite dev",
+    "build": "vite build",
+    "preview": "npm run build && vite preview",
+    "deploy": "npm run build && wrangler deploy",
+    "wrangler-types": "wrangler types"
+  },
+  "prettier": {
+    "useTabs": false,
+    "tabWidth": 2,
+    "semi": false,
+    "singleQuote": false,
+    "jsxSingleQuote": false,
+    "trailingComma": "none",
+    "arrowParens": "avoid",
+    "printWidth": 100,
+    "singleAttributePerLine": true,
+    "htmlWhitespaceSensitivity": "css",
+    "bracketSameLine": false,
+    "endOfLine": "lf"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "^1.11.5",
+    "vite": "^7.1.2",
+    "wrangler": "^4.30.0"
+  },
+  "dependencies": {
+    "partyserver": "^0.0.72",
+    "partysocket": "^1.1.5"
+  }
 }
