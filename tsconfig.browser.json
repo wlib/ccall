@@ -3,6 +3,6 @@
   "include": ["./src/browser/", "./src/common/"],
 
   "compilerOptions": {
-    "lib": ["ESNext", "DOM"]
+    "lib": ["ESNext", "DOM", "DOM.Iterable"]
   }
 }

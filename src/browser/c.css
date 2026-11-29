@@ -32,6 +32,10 @@ header {
   gap: 12px;
 }
 
+main {
+  min-height: 0;
+}
+
 .status {
   font-size: 14px;
   opacity: 0.8;
@@ -40,33 +44,154 @@ header {
   white-space: nowrap;
 }
 
-main {
-  video {
-    background: black;
-    border-radius: 8px;
-    --transition-time: 0.5s;
-    transition:
-      left var(--transition-time) ease-in-out,
-      top var(--transition-time) ease-in-out,
-      width var(--transition-time) ease-in-out,
-      height var(--transition-time) ease-in-out;
-
-    &.self {
-      transform: scaleX(-1);
-      outline: 2px solid #4caf50;
-    }
-    &:not(.self) {
-      outline: 2px solid #2196f3;
-    }
-  }
-}
-
 .pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
   padding: 6px 10px;
+  border: none;
   border-radius: 999px;
+  font: inherit;
   font-size: 12px;
+  color: inherit;
   background: color-mix(in oklab, canvas, canvastext 12%);
+  cursor: copy;
+}
+
+button,
+summary {
+  font: inherit;
+  cursor: pointer;
+}
+
+.primary {
+  padding: 8px 16px;
+}
+
+.note {
+  font-size: 14px;
+}
+
+video {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: black;
+  border-radius: 8px;
+
+  &.mirrored {
+    transform: scaleX(-1);
+  }
+}
+
+.lobby {
+  display: grid;
+  gap: 12px;
+  max-width: 28em;
+  margin: 0 auto;
+}
+
+.devices {
+  display: grid;
+  gap: 8px;
+
+  .preview {
+    aspect-ratio: 16 / 9;
+  }
+
+  meter {
+    width: 100%;
+  }
+}
+
+.device,
+.name {
+  display: grid;
+  gap: 4px;
+  font-size: 14px;
+}
+
+.switches {
+  display: flex;
+  gap: 8px;
+
+  .off {
+    opacity: 0.6;
+  }
+}
+
+.call {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  gap: 12px;
+  height: 100%;
+}
+
+.stage {
+  position: relative;
+  overflow: hidden;
+  min-height: 0;
+}
+
+.tile {
+  position: absolute;
+  --transition-time: 0.5s;
+  transition:
+    left var(--transition-time) ease-in-out,
+    top var(--transition-time) ease-in-out,
+    width var(--transition-time) ease-in-out,
+    height var(--transition-time) ease-in-out;
+  border-radius: 8px;
+  outline: 2px solid #2196f3;
+
+  &.self {
+    outline-color: #4caf50;
+  }
+
+  .name,
+  .waiting {
+    position: absolute;
+    left: 8px;
+    bottom: 8px;
+    padding: 2px 8px;
+    border-radius: 4px;
+    font-size: 12px;
+    color: white;
+    background: rgb(0 0 0 / 0.5);
+  }
+
+  .waiting {
+    left: auto;
+    right: 8px;
+  }
+}
+
+.toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  gap: 8px;
+
+  position: relative;
+
+  .panel {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    left: 0;
+    z-index: 10;
+    display: grid;
+    gap: 8px;
+    width: min(28em, 100%);
+    max-height: 70vh;
+    overflow: auto;
+    padding: 12px;
+    border-radius: 8px;
+    background: canvas;
+    box-shadow: 0 4px 24px rgb(0 0 0 / 0.4);
+  }
+
+  .leave {
+    margin-left: auto;
+  }
 }

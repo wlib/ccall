@@ -1,5 +1,5 @@
 name = "ccall"
-main = "src/worker/index.ts"
+main = "src/worker/index.mts"
 workers_dev = true
 compatibility_date = "2025-08-15"
 
