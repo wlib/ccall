@@ -3,6 +3,6 @@
   "include": ["./src/worker/", "./src/common/"],
 
   "compilerOptions": {
-    "types": ["./worker-configuration.d.ts"]
+    "types": ["@cloudflare/workers-types"]
   }
 }
