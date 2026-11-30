@@ -7,7 +7,7 @@ import { PUSH_SERVICES, commanded, parseCommand } from "../src/common/room.mts"
 
 const anything = fc.oneof(fc.jsonValue(), fc.anything())
 
-const KINDS = ["join", "rename", "tracks", "ring", "subscribe", "unsubscribe", "other"]
+const KINDS = ["join", "rename", "ring", "subscribe", "unsubscribe", "other"]
 
 test.prop([fc.constantFrom(...KINDS), anything], { numRuns: 2_000 })(
   "every command's parse either refuses with a TypeError or gives a command of its own shape, whatever it's given",
@@ -61,9 +61,9 @@ test.prop([fc.webUrl({ validSchemes: ["https", "http"] })])(
 )
 
 test("a rename is of the peer who proposes it, previewed with the same transition the actor decides with, and of a peer not in the room is refused", () => {
-  const state = { peers: { p1: { name: "Ada", tracks: [] } } }
+  const state = { peers: { p1: { name: "Ada" } } }
   expect(commanded(state, { kind: "rename", name: "Ada L." }, "p1")).toEqual({
-    state: { peers: { p1: { name: "Ada L.", tracks: [] } } }
+    state: { peers: { p1: { name: "Ada L." } } }
   })
   expect(commanded(state, { kind: "rename", name: "Bo" }, "p2")).toEqual({ refused: "Join first" })
   expect(commanded(state, { kind: "ring" }, "p1")).toEqual({ state })

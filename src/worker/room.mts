@@ -5,14 +5,23 @@
 // is kept as one value of the object's storage, the room and each peer's number, beside what only the actor keeps.
 // A peer is present while it has an attached connection: its socket closing is its leaving, and on waking whoever
 // the stored room lists without one is dropped. Ringing is the one effect, best effort, to the push subscriptions
-// kept privately, which no answer carries
+// kept privately, which no answer carries. Beside the room, the actor relays signals from one peer in it to another,
+// as they were sent, without reading them: what each pair negotiates its own connection with, end to end
 
 import { DurableObject } from "cloudflare:workers"
 import { type Decided, type Decision, decide } from "bruh/propose"
 import { send, type Sent } from "send-push"
-import { type Command, MOST_PEERS, type RoomPrivate, type RoomState, commanded, parseCommand } from "../common/room.mts"
+import {
+  type Command,
+  MOST_PEERS,
+  type RoomPrivate,
+  type RoomState,
+  type SignalFrom,
+  commanded,
+  parseCommand
+} from "../common/room.mts"
 import type { NotificationData } from "../common/notifications.mts"
-import type { Remote } from "../common/api.mts"
+import { randomText } from "../common/utils/index.mts"
 import { LIMITS, limiter } from "./limit.mts"
 import type { Env } from "./env.mts"
 
@@ -24,6 +33,9 @@ type Stored = { decided: Decided<RoomState>; private: RoomPrivate }
 
 /** The most of a peer's commands decided for one message, and the most one may be, as JSON */
 const PROPOSALS = { pending: 8, bytes: 2048 }
+
+/** The most characters a signal may be, as JSON: an offer with every candidate in it is a few thousand */
+const SIGNAL_LENGTH = 65_536
 
 const OPEN = 1
 
@@ -44,15 +56,9 @@ const attachmentOf = (ws: WebSocket): Attachment | undefined => {
   return typeof peer === "string" && typeof secret === "string" ? { peer, secret, at } : undefined
 }
 
-const randomText = (bytes: number) =>
-  btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(bytes))))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replaceAll("=", "")
-
 /**
- * Everything of the peers gone left behind: their places, their numbers, their sessions, and which device each was
- * on, the room's version moved on where its state changed
+ * Everything of the peers gone left behind: their places, their numbers, and which device each was on, the room's
+ * version moved on where its state changed
  */
 const without = ({ decided, private: kept }: Stored, gone: (peer: string) => boolean): Stored => {
   const peers = Object.entries(decided.state.peers).filter(([peer]) => !gone(peer))
@@ -65,7 +71,6 @@ const without = ({ decided, private: kept }: Stored, gone: (peer: string) => boo
     },
     private: {
       ...kept,
-      sessions: Object.fromEntries(Object.entries(kept.sessions).filter(([, peer]) => !gone(peer))),
       deviceOf: Object.fromEntries(Object.entries(kept.deviceOf).filter(([peer]) => !gone(peer)))
     }
   }
@@ -78,7 +83,12 @@ export class Room extends DurableObject<Env> {
   now = () => Date.now()
   push: typeof send = send
 
-  #limits = { join: limiter(LIMITS.join), ring: limiter(LIMITS.ring), sfu: limiter(LIMITS.sfu) }
+  #limits = {
+    join: limiter(LIMITS.join),
+    ring: limiter(LIMITS.ring),
+    api: limiter(LIMITS.api),
+    signal: limiter(LIMITS.signal)
+  }
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
@@ -93,13 +103,13 @@ export class Room extends DurableObject<Env> {
     })
   }
 
-  /** What's stored, the private state included, for tests and the proxy's checks */
+  /** What's stored, the private state included, for tests and the calls' checks */
   read(): Stored {
     return (
       this.ctx.storage.kv.get<Stored>("room") ?? {
         // Versioned from the clock, so a room that starts over is still later than what a page took before
         decided: { state: { peers: {} }, v: this.now() },
-        private: { sessions: {}, subscriptions: {}, deviceOf: {} }
+        private: { subscriptions: {}, deviceOf: {} }
       }
     )
   }
@@ -130,12 +140,6 @@ export class Room extends DurableObject<Env> {
     return this.ctx.getWebSockets().filter(ws => ws.readyState === OPEN && attachmentOf(ws))
   }
 
-  #isPresent(peer: string) {
-    return this.ctx
-      .getWebSockets(peer)
-      .some(ws => ws.readyState === OPEN && attachmentOf(ws)?.peer === peer)
-  }
-
   //#region Sockets
 
   async fetch(request: Request) {
@@ -164,10 +168,10 @@ export class Room extends DurableObject<Env> {
   }
 
   /**
-   * What a peer proposes, decided as that peer, by the room's rules: a join only while the room has space and joins
-   * aren't coming too fast; tracks only in a session the proxy opened for the same peer; a ring only from a peer in
-   * the room, and not too often; a subscription only while the room rings fewer than 64 devices. The answer goes back
-   * to the socket, and a change of the room to everyone
+   * A signal, relayed; anything else, what a peer proposes, decided as that peer, by the room's rules: a join only
+   * while the room has space and joins aren't coming too fast; a ring only from a peer in the room, and not too
+   * often; a subscription only while the room rings fewer than 64 devices. The answer goes back to the socket, and a
+   * change of the room to everyone
    */
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
     const attachment = attachmentOf(ws)
@@ -180,11 +184,12 @@ export class Room extends DurableObject<Env> {
       return
     }
     const { peer } = attachment
+    if (Object(sent).kind === "signal") return this.#relay(peer, sent, message.length)
     let answer: unknown
     const rings: Extract<Command, { kind: "ring" }>[] = []
     try {
       this.#change(stored => {
-        const { sessions, subscriptions } = stored.private
+        const { subscriptions } = stored.private
         const deciding = (state: RoomState, proposed: unknown, by: string): Decision<RoomState> => {
           const command = parseCommand(proposed)
           const isIn = Object.hasOwn(state.peers, by)
@@ -193,17 +198,15 @@ export class Room extends DurableObject<Env> {
               ? "The room is full"
               : command.kind === "join" && !isIn && !this.#limits.join.take("room", this.now())
                 ? "Too many joins just now, try again in a minute"
-                : command.kind === "tracks" && sessions[command.session] !== by
-                  ? "That session isn't yours"
-                  : (command.kind === "ring" || command.kind === "subscribe") && !isIn
-                    ? "Join first"
-                    : command.kind === "ring" && !this.#limits.ring.take("room", this.now())
-                      ? "The room was rung just now"
-                      : command.kind === "subscribe" &&
-                          !Object.hasOwn(subscriptions, command.device) &&
-                          Object.keys(subscriptions).length >= 64
-                        ? "This room rings as many devices as it can"
-                        : undefined
+                : (command.kind === "ring" || command.kind === "subscribe") && !isIn
+                  ? "Join first"
+                  : command.kind === "ring" && !this.#limits.ring.take("room", this.now())
+                    ? "The room was rung just now"
+                    : command.kind === "subscribe" &&
+                        !Object.hasOwn(subscriptions, command.device) &&
+                        Object.keys(subscriptions).length >= 64
+                      ? "This room rings as many devices as it can"
+                      : undefined
           return refusal ? { refused: refusal } : commanded(state, command, by)
         }
         const decision = decide(stored.decided, peer, sent as never, deciding, PROPOSALS)
@@ -269,6 +272,29 @@ export class Room extends DurableObject<Env> {
     if (attachment) this.#change(stored => without(stored, peer => peer === attachment.peer))
   }
 
+  /**
+   * Passes a signal to the peer it's for, as `{ kind: "signal", from, data }` with `data` as it was sent: only from
+   * a peer in the room to another in it, small enough, and within the sender's rate. Anything else is dropped, as
+   * the sender has nothing to do about it: an offer that goes unanswered is made again, and a connection whose
+   * candidates were lost fails and restarts
+   */
+  #relay(from: string, sent: unknown, length: number) {
+    const { to, data } = Object(sent) as { to?: unknown; data?: unknown }
+    const { peers } = this.read().decided.state
+    if (
+      typeof to !== "string" ||
+      to === from ||
+      length > SIGNAL_LENGTH ||
+      !Object.hasOwn(peers, from) ||
+      !Object.hasOwn(peers, to) ||
+      !this.#limits.signal.take(from, this.now())
+    )
+      return
+    const signal: SignalFrom = { kind: "signal", from, data }
+    for (const ws of this.ctx.getWebSockets(to))
+      if (ws.readyState === OPEN && attachmentOf(ws)?.peer === to) this.#send(ws, signal)
+  }
+
   //#endregion
 
   //#region Ringing
@@ -320,17 +346,10 @@ export class Room extends DurableObject<Env> {
 
   //#endregion
 
-  //#region What the Worker's SFU proxy asks
+  //#region What the Worker's calls ask
 
-  /**
-   * Whether a page's credential is a peer connected now and in the room as decided, within its rate, owning the
-   * session named (if one is), and pulling only tracks that peers here publish
-   */
-  async authorize(
-    credential: string,
-    session?: string,
-    remotes: Remote[] = []
-  ): Promise<Authorized> {
+  /** Whether a page's credential is a peer connected now and in the room as decided, within its rate */
+  async authorize(credential: string): Promise<Authorized> {
     const [peer, secret] = credential.split(":")
     const isPeer =
       !!peer &&
@@ -339,35 +358,9 @@ export class Room extends DurableObject<Env> {
         .getWebSockets(peer)
         .some(ws => ws.readyState === OPEN && attachmentOf(ws)?.secret === secret)
     if (!isPeer) return { refused: "Not connected to this room", status: 401 }
-    const {
-      decided: { state },
-      private: kept
-    } = this.read()
-    if (!Object.hasOwn(state.peers, peer)) return { refused: "Join first", status: 403 }
-    if (!this.#limits.sfu.take(peer, this.now()))
-      return { refused: "Too many calls just now", status: 429 }
-    if (session === undefined && !remotes.length) return { peer }
-    if (session !== undefined && kept.sessions[session] !== peer)
-      return { refused: "That session isn't yours", status: 403 }
-    const published = Object.values(state.peers)
-    if (
-      !remotes.every(({ session, name }) =>
-        published.some(
-          peer => peer.session === session && peer.tracks.some(track => track.name === name)
-        )
-      )
-    )
-      return { refused: "No one here publishes that", status: 403 }
+    if (!Object.hasOwn(this.read().decided.state.peers, peer)) return { refused: "Join first", status: 403 }
+    if (!this.#limits.api.take(peer, this.now())) return { refused: "Too many calls just now", status: 429 }
     return { peer }
-  }
-
-  /** Records a session the proxy opened for a peer, which is then the only one who may use it */
-  async opened(peer: string, session: string) {
-    if (this.read().private.sessions[session] !== peer)
-      this.#change(stored => ({
-        ...stored,
-        private: { ...stored.private, sessions: { ...stored.private.sessions, [session]: peer } }
-      }))
   }
 
   //#endregion

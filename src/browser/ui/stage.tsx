@@ -1,5 +1,6 @@
 // The tiles: this device's own and one per other peer, placed by the pure layout as `style` bindings. A tile's size
-// follows its video's aspect, and a click cycles how much room it takes
+// follows its video's aspect, and a click cycles how much room it takes. A peer's tile shows its connection's
+// tracks, that it's still connecting, or why the connection was refused
 
 import { r, own, type Read, type Write } from "bruh/reactive"
 import { MemoMap } from "bruh/components/misc"
@@ -89,15 +90,10 @@ export const Stage = ({
 
   const Remote = ({ id }: { id: string }) => {
     const peer = r(() => peers.value[id])
-    const session = r(() => peer.value?.session)
-    const tracks = r(() => peer.value?.tracks)
-    const stream = streamOf(() => {
-      const current = media.value
-      const at = session.value
-      return current && at
-        ? (tracks.value ?? []).map(({ name }) => current.track({ session: at, name }).value)
-        : []
-    })
+    const link = r(() => media.value?.link(id))
+    const stream = streamOf(() => link.value?.tracks.value ?? [])
+    const refused = r(() => link.value?.refused.value)
+    const isConnected = r(() => link.value?.state.value === "connected")
     return (
       <Tile id={id}>
         <Video
@@ -106,7 +102,13 @@ export const Stage = ({
           onaspect={aspect => (aspectOf(id).value = aspect)}
         />
         <span class="name">{() => peer.value?.name ?? ""}</span>
-        {() => (stream.value ? null : <span class="waiting">Connecting…</span>)}
+        {() =>
+          refused.value ? (
+            <span class="waiting refused">{refused.value}</span>
+          ) : stream.value || isConnected.value ? null : (
+            <span class="waiting">Connecting…</span>
+          )
+        }
       </Tile>
     )
   }

@@ -1,51 +1,67 @@
-// Media over Cloudflare's SFU: one RTCPeerConnection and its one session, publishing this peer's tracks and pulling
-// the room's. Every change to the connection is made one at a time. Publishing is this side's offer, the SFU's
-// answer; pulling is the SFU's offer, this side's answer. A renegotiation that fails starts over in a new session,
-// publishing and pulling again what was wanted; if that fails too, there's no connection, and the next change starts
-// over the same way. Tracks are replaced in place, never stopped by this object, so a muted (disabled) track keeps
-// the SFU from collecting it. A publication is a handle with its own `stop`, which does nothing once another
-// publication has replaced it, so an old continuation can't stop newer media. Each new connection asks for the ICE
-// servers, whose TURN credentials expire
+// Media peer to peer: one RTCPeerConnection to each other peer in the room, so each pair's media is encrypted end to
+// end by DTLS-SRTP, and none of it passes through the server, which relays only the signals each pair negotiates
+// with. Every description goes with a MAC under the room's key (secret.mts), and one whose MAC doesn't hold is
+// refused: its connection is closed, the other side is told, and both show it, as its fingerprint may be a
+// stranger's. Negotiation is "perfect negotiation": either side offers whenever its connection needs it, and when
+// both offer at once the polite side (the lower peer id) gives way. Every connection opens a data channel, which
+// carries nothing, so each pair negotiates and connects whether or not either sends anything, and its state means
+// something. Each connection's steps, what it hears and what it sends, run one at a time and in order, so a
+// candidate is never sent ahead of its description, nor added before the description it's for. An offer that goes
+// unanswered, as one the relay dropped, is rolled back and made again; a connection that fails restarts ICE with
+// servers asked for anew, as TURN credentials expire. Tracks are replaced in place, so a camera switched, or turned
+// off (disabled), renegotiates nothing; a kind sent for the first time is added to every connection, which
+// renegotiates. Every peer sends to every other, so a call is for a handful of people.
 
 import { r, type Read, type Write } from "bruh/reactive"
-import { type Remote as Client, Refused } from "bruh/rpc"
-import type { Description, IceServers, Negotiated, Remote, SfuFunctions } from "../common/api.mts"
-import type { Kind, Track } from "../common/room.mts"
+import type { IceServers } from "../common/api.mts"
+import type { Kind } from "../common/room.mts"
+import { isSigned, sign } from "./secret.mts"
 
-export type Sfu = Client<SfuFunctions>
+export type Description = { type: "offer" | "answer"; sdp: string }
 
-export type Publication = {
-  /** The session the tracks are published in, which a new session after a failure changes */
-  session: Read<string | undefined>
-  /** What's published, by name */
-  tracks: Read<Track[]>
-  /** Puts a track in place of the one of its kind, publishing that kind if it wasn't yet; the one published already is left */
-  replace(kind: Kind, track: MediaStreamTrack | undefined): Promise<void>
-  stop(): Promise<void>
+/**
+ * What one peer sends another through the room: a description with its MAC, an ICE candidate, or that it refused the
+ * other's description. A refusal is unsigned, as a server could stop a call anyway
+ */
+export type Signal =
+  | { description: Description; mac: string }
+  | { candidate: RTCIceCandidateInit }
+  | { refused: true }
+
+const isNullable = (x: unknown, type: "string" | "number") =>
+  x === undefined || x === null || typeof x === type
+
+/** A signal, as anyone in the room may send one, or undefined where it isn't one */
+export const parseSignal = (x: unknown): Signal | undefined => {
+  const { description, mac, candidate, refused } = Object(x) as Record<string, unknown>
+  if (refused === true) return { refused }
+  if (typeof mac === "string") {
+    const { type, sdp } = Object(description) as Record<string, unknown>
+    return (type === "offer" || type === "answer") && typeof sdp === "string"
+      ? { description: { type, sdp }, mac }
+      : undefined
+  }
+  const init = Object(candidate) as Record<string, unknown>
+  return typeof init.candidate === "string" &&
+    isNullable(init.sdpMid, "string") &&
+    isNullable(init.sdpMLineIndex, "number") &&
+    isNullable(init.usernameFragment, "string")
+    ? { candidate: init as RTCIceCandidateInit }
+    : undefined
 }
 
-const keyOf = ({ session, name }: Remote) => `${session}/${name}`
+/** Why a connection is refused when a description's MAC doesn't hold */
+export const UNVERIFIED =
+  "Not verified: their link has another key, or something between you changed the connection"
 
-/** Waits for ICE candidates to be gathered, as the SFU takes no trickled ones, for at most a moment */
-const gathered = (pc: RTCPeerConnection) =>
-  new Promise<void>(resolve => {
-    if (pc.iceGatheringState === "complete") return resolve()
-    const done = () => {
-      clearTimeout(timeout)
-      pc.removeEventListener("icegatheringstatechange", changed)
-      resolve()
-    }
-    const changed = () => pc.iceGatheringState === "complete" && done()
-    const timeout = setTimeout(done, 1_500)
-    pc.addEventListener("icegatheringstatechange", changed)
-  })
-
-const localOf = (pc: RTCPeerConnection): Description => {
-  const { type, sdp } = pc.localDescription!
-  return { type: type as Description["type"], sdp }
+/** A connection to another peer, as this page shows it */
+export type Link = {
+  /** The peer's tracks, as they arrive */
+  tracks: Read<MediaStreamTrack[]>
+  state: Read<RTCPeerConnectionState>
+  /** Why the connection was refused, if it was */
+  refused: Read<string | undefined>
 }
-
-const failedOf = (negotiated: Negotiated) => negotiated.tracks.find(track => track.error)?.error
 
 /**
  * ICE servers from `fetch`, kept until their credentials expire, less a margin to connect with them. Those without
@@ -62,278 +78,207 @@ export const freshIceServers = (fetch: () => Promise<IceServers>, margin = 60_00
   }
 }
 
-export const media = ({
-  sfu,
-  iceServers
+/** Puts a track on the connection's sender of its kind, or adds one, which renegotiates */
+const put = (pc: RTCPeerConnection, track: MediaStreamTrack) => {
+  const sender = pc.getSenders().find(sender => sender.track?.kind === track.kind)
+  return sender ? sender.replaceTrack(track) : void pc.addTrack(track)
+}
+
+export const mesh = ({
+  room,
+  me,
+  key,
+  iceServers,
+  signal,
+  patience = 10_000
 }: {
-  sfu: Sfu
-  /** The ICE servers to connect with, asked for on each new connection */
+  /** The room's id */
+  room: string
+  /** This page's peer */
+  me: string
+  /** The room's key, from the secret in its link */
+  key: Promise<CryptoKey>
+  /** The ICE servers to connect with, asked for on each new connection and each ICE restart */
   iceServers: () => Promise<RTCIceServer[]>
+  /** Sends a signal to a peer, through the room */
+  signal: (to: string, signal: Signal) => void
+  /** ms an offer waits for its answer before it's made again */
+  patience?: number
 }) => {
-  let pc: RTCPeerConnection | undefined
-  let isClosed = false
-  const session = r<string>()
-  const state = r<RTCPeerConnectionState>("new")
-  const error = r<unknown>()
-
-  /** What's published, by kind */
-  const published = new Map<
-    Kind,
-    { transceiver: RTCRtpTransceiver; name: string; track: MediaStreamTrack }
+  /** What's sent to everyone, by kind */
+  const local = new Map<Kind, MediaStreamTrack>()
+  const connections = new Map<string, ReturnType<typeof connect>>()
+  /** What each peer's connection shows, made once per peer and kept */
+  const links = new Map<
+    string,
+    {
+      tracks: Write<MediaStreamTrack[]>
+      state: Write<RTCPeerConnectionState>
+      refused: Write<string | undefined>
+    }
   >()
-  const publishedTracks = r<Track[]>([])
-  /** What's pulled, by remote, with the mid its transceiver has here */
-  const pulled = new Map<string, { remote: Remote; mid: string }>()
-  /** Each remote's track here, made once per remote and kept */
-  const remoteTracks = new Map<string, Write<MediaStreamTrack | undefined>>()
-  /** The remotes to pull, as last said */
-  let wanted: Remote[] = []
+  let isClosed = false
 
-  let tail: Promise<unknown> = Promise.resolve()
-  /** Runs a change to the connection once every one before it is done */
-  const serially = <T,>(change: () => Promise<T>): Promise<T> => {
-    const run = tail.then(() => {
-      if (isClosed) throw new Error("The call's media is closed")
-      return change()
-    })
-    tail = run.catch(() => {})
-    return run
+  const linkOf = (peer: string) => {
+    let link = links.get(peer)
+    if (!link)
+      links.set(peer, (link = { tracks: r<MediaStreamTrack[]>([]), state: r("new"), refused: r() }))
+    return link
   }
 
-  const trackOf = (remote: Remote) => {
-    const key = keyOf(remote)
-    let track = remoteTracks.get(key)
-    if (!track) remoteTracks.set(key, (track = r<MediaStreamTrack>()))
-    return track
-  }
+  const connect = (peer: string) => {
+    const link = linkOf(peer)
+    const isPolite = me < peer
+    let isStopped = false
+    let pc: RTCPeerConnection | undefined
 
-  //#region The changes, each run serially
+    const made = (async () => {
+      const servers = await iceServers()
+      if (isStopped) throw new Error("The connection is closed")
+      const connection = (pc = new RTCPeerConnection({ iceServers: servers }))
+      connection.addEventListener("negotiationneeded", () => step(offer))
+      connection.addEventListener(
+        "icecandidate",
+        ({ candidate }) => candidate && step(() => signal(peer, { candidate: candidate.toJSON() }))
+      )
+      connection.addEventListener("track", ({ track }) => {
+        if (!link.tracks.peek().includes(track)) link.tracks.value = [...link.tracks.peek(), track]
+      })
+      connection.addEventListener("connectionstatechange", () => {
+        if (isStopped) return
+        link.state.value = connection.connectionState
+        if (connection.connectionState === "failed") step(restart)
+      })
+      connection.createDataChannel("ccall")
+      for (const track of local.values()) connection.addTrack(track)
+      return connection
+    })()
 
-  const connect = async () => {
-    pc?.close()
-    pc = undefined
-    session.value = undefined
-    const servers = await iceServers()
-    if (isClosed) throw new Error("The call's media is closed")
-    const made = (pc = new RTCPeerConnection({ iceServers: servers, bundlePolicy: "max-bundle" }))
-    made.addEventListener("connectionstatechange", () => {
-      if (made !== pc) return
-      state.value = made.connectionState
-      if (made.connectionState === "failed")
-        void serially(startOver).catch(failed => (error.value = failed))
-    })
-    try {
-      session.value = (await sfu.open()).session
-    } catch (failure) {
-      // Without a session there's no connection to change, and the next change opens one again
-      made.close()
-      pc = undefined
-      throw failure
+    let tail: Promise<unknown> = made.catch(() => {})
+    /**
+     * Runs a step with the connection once every step before it is done, unless the connection has stopped. One that
+     * fails, as a description another overtook, changes nothing, and negotiation goes on with the next
+     */
+    const step = (f: (pc: RTCPeerConnection) => unknown) => {
+      tail = tail
+        .then(async () => {
+          const pc = await made
+          if (!isStopped) await f(pc)
+        })
+        .catch(() => {})
     }
-  }
-
-  const push = async (tracks: { kind: Kind; track: MediaStreamTrack }[]) => {
-    if (!tracks.length) return
-    const connection = pc!
-    const added = tracks.map(({ kind, track }) => {
-      const transceiver = connection.addTransceiver(track, { direction: "sendonly" })
-      const entry = { transceiver, name: `${kind}-${crypto.randomUUID()}`, track }
-      published.set(kind, entry)
-      return entry
-    })
-    await connection.setLocalDescription(await connection.createOffer())
-    await gathered(connection)
-    const answer = await sfu.push(
-      session.peek()!,
-      localOf(connection),
-      added.map(({ transceiver, name }) => ({ mid: transceiver.mid!, name }))
-    )
-    const failure = failedOf(answer)
-    if (failure || !answer.description)
-      throw new Error(failure ?? "The SFU didn't answer the offer")
-    await connection.setRemoteDescription(answer.description)
-    publishedTracks.value = [...published].map(([kind, { name }]) => ({ kind, name }))
-  }
-
-  /** Takes the SFU's offer, if it made one, and answers it */
-  const answerOffer = async (negotiated: Negotiated) => {
-    if (!negotiated.renegotiate || !negotiated.description) return
-    const connection = pc!
-    await connection.setRemoteDescription(negotiated.description)
-    await connection.setLocalDescription(await connection.createAnswer())
-    await gathered(connection)
-    await sfu.renegotiate(session.peek()!, localOf(connection))
-  }
-
-  const pull = async (remotes: Remote[]) => {
-    if (!remotes.length) return
-    const negotiated = await sfu.pull(session.peek()!, remotes)
-    await answerOffer(negotiated)
-    negotiated.tracks.forEach((track, i) => {
-      // The SFU names each track it answers for, and otherwise answers them in the order asked
-      const remote =
-        remotes.find(remote => remote.session === track.session && remote.name === track.name) ??
-        remotes[i]
-      if (!remote || track.error || !track.mid) return
-      pulled.set(keyOf(remote), { remote, mid: track.mid })
-      trackOf(remote).value = pc!.getTransceivers().find(({ mid }) => mid === track.mid)
-        ?.receiver.track
-    })
-  }
-
-  /** Stops transceivers here, and closes their tracks at the SFU with an offer for the change */
-  const closeMids = async (mids: string[]) => {
-    if (!mids.length) return
-    const connection = pc!
-    for (const transceiver of connection.getTransceivers())
-      if (transceiver.mid && mids.includes(transceiver.mid)) transceiver.stop()
-    await connection.setLocalDescription(await connection.createOffer())
-    await gathered(connection)
-    const negotiated = await sfu.close(session.peek()!, mids, localOf(connection))
-    if (negotiated.description?.type === "answer")
-      await connection.setRemoteDescription(negotiated.description)
-    else await answerOffer(negotiated)
-  }
-
-  /** Pulls what's wanted and isn't pulled, and closes what's pulled and isn't wanted */
-  const reconcile = async () => {
-    const keys = new Set(wanted.map(keyOf))
-    const gone = [...pulled].filter(([key]) => !keys.has(key))
-    for (const [key] of gone) {
-      pulled.delete(key)
-      remoteTracks.get(key)!.value = undefined
-    }
-    await closeMids(gone.map(([, { mid }]) => mid))
-    await pull(wanted.filter(remote => !pulled.has(keyOf(remote))))
-  }
-
-  /** Forgets what's pulled, whose tracks end with their connection */
-  const unpull = () => {
-    pulled.clear()
-    for (const track of remoteTracks.values()) track.value = undefined
-  }
-
-  /**
-   * A new connection and session, with everything published and pulled again. If that fails, it leaves no
-   * connection rather than one half negotiated, still meaning to publish what was, for the next change to start
-   * over with
-   */
-  const startOver = async () => {
-    const tracks = [...published].map(([kind, { track }]) => ({ kind, track }))
-    unpull()
-    try {
-      await connect()
-      await push(tracks)
-      await reconcile()
-      error.value = undefined
-    } catch (failure) {
-      pc?.close()
-      pc = undefined
-      session.value = undefined
-      publishedTracks.value = []
-      unpull()
-      throw failure
-    }
-  }
-
-  /**
-   * A change, and if its negotiation fails, one try at starting over. A call the Worker refused (not this peer's,
-   * too fast, malformed) is no failed negotiation, and a new session wouldn't change its answer
-   */
-  const changing = <T,>(change: () => Promise<T>) =>
-    serially(async () => {
-      try {
-        return await change()
-      } catch (failure) {
-        error.value = failure
-        if (isClosed || (failure instanceof Refused && failure.status < 500)) throw failure
-        await startOver()
-      }
-    })
-
-  //#endregion
-
-  let current: Publication | undefined
-
-  return {
-    session: session as Read<string | undefined>,
-    state: state as Read<RTCPeerConnectionState>,
-    error: error as Read<unknown>,
 
     /**
-     * Opens a session and publishes the tracks given, replacing any publication before
-     * @returns the publication's handle
+     * Sends the connection's own description, with its MAC. An offer still unanswered after a while is rolled back,
+     * which leaves the connection needing negotiation, so it's offered again
      */
-    publish: async (
-      tracks: Partial<Record<Kind, MediaStreamTrack>>,
-      signal?: AbortSignal
-    ): Promise<Publication> => {
-      const publication: Publication = {
-        session,
-        tracks: publishedTracks,
-        replace: (kind, track) =>
-          changing(async () => {
-            if (current !== publication || !track || published.get(kind)?.track === track) return
-            if (!pc) await startOver()
-            const kept = published.get(kind)
-            if (kept) {
-              kept.track = track
-              await kept.transceiver.sender.replaceTrack(track)
-            } else await push([{ kind, track }])
-          }),
-        stop: () =>
-          serially(async () => {
-            if (current !== publication) return
-            current = undefined
-            const mids = [...published.values()].flatMap(({ transceiver }) =>
-              transceiver.mid ? [transceiver.mid] : []
-            )
-            published.clear()
-            publishedTracks.value = []
-            if (pc) await closeMids(mids).catch(() => {})
-          })
-      }
-      await current?.stop()
-      current = publication
+    const describe = async (pc: RTCPeerConnection) => {
+      const description = pc.localDescription!
+      const { type, sdp } = description
+      const mac = await sign(await key, { room, from: me, to: peer, sdp })
+      if (isStopped) return
+      signal(peer, { description: { type: type as Description["type"], sdp }, mac })
+      if (type === "offer")
+        setTimeout(
+          () =>
+            step(async pc => {
+              if (pc.signalingState === "have-local-offer" && pc.localDescription?.sdp === sdp)
+                await pc.setLocalDescription({ type: "rollback" })
+            }),
+          patience
+        )
+    }
+
+    /** An offer, unless a negotiation is under way, after which the connection asks again if it still needs one */
+    const offer = async (pc: RTCPeerConnection) => {
+      if (pc.signalingState !== "stable") return
+      await pc.setLocalDescription()
+      await describe(pc)
+    }
+
+    /** Fresh ICE servers where the browser takes them, and an ICE restart either way */
+    const restart = async (pc: RTCPeerConnection) => {
       try {
-        await changing(async () => {
-          signal?.throwIfAborted()
-          if (!pc) await startOver()
-          await push(
-            Object.entries(tracks).flatMap(([kind, track]) =>
-              track ? [{ kind: kind as Kind, track }] : []
-            )
-          )
-        })
-      } catch (failure) {
-        // Its caller is told nothing's published, so nothing of it is later
-        if (current === publication) {
-          current = undefined
-          published.clear()
-        }
-        throw failure
+        pc.setConfiguration({ ...pc.getConfiguration(), iceServers: await iceServers() })
+      } catch {}
+      pc.restartIce()
+    }
+
+    const stop = () => {
+      isStopped = true
+      pc?.close()
+      link.tracks.value = []
+      link.state.value = "closed"
+    }
+
+    const refuse = () => {
+      link.refused.value = UNVERIFIED
+      stop()
+    }
+
+    /**
+     * A description is taken only once its MAC holds; one that doesn't is refused, and the other side told, and a
+     * refusal heard is taken as one made here. An offer that collides with this side's own is ignored by the
+     * impolite side, and taken by the polite one, which rolls its own back to answer it. A candidate for an offer
+     * ignored fails to be added, and that's all
+     */
+    const hear = async (pc: RTCPeerConnection, heard: Signal) => {
+      if ("candidate" in heard) return pc.addIceCandidate(heard.candidate)
+      if ("refused" in heard) return refuse()
+      const { description, mac } = heard
+      if (!(await isSigned(await key, { room, from: peer, to: me, sdp: description.sdp }, mac))) {
+        signal(peer, { refused: true })
+        return refuse()
       }
-      signal?.throwIfAborted()
-      return publication
+      if (!isPolite && description.type === "offer" && pc.signalingState !== "stable") return
+      await pc.setRemoteDescription(description)
+      if (description.type !== "offer") return
+      await pc.setLocalDescription()
+      await describe(pc)
+    }
+
+    return {
+      hear: (heard: Signal) => step(pc => hear(pc, heard)),
+      put: (track: MediaStreamTrack) => step(pc => put(pc, track)),
+      stop
+    }
+  }
+
+  return {
+    /** Connects to each of these peers not connected yet, but this one, and closes the connection to anyone else */
+    peers: (peers: string[]) => {
+      if (isClosed) return
+      for (const [peer, connection] of connections)
+        if (!peers.includes(peer)) {
+          connection.stop()
+          connections.delete(peer)
+        }
+      for (const peer of peers)
+        if (peer !== me && !connections.has(peer)) connections.set(peer, connect(peer))
     },
 
-    /** Says which remote tracks to pull: those newly wanted are pulled, and those no longer are closed */
-    want: (remotes: Remote[]) => {
-      wanted = remotes
-      void changing(() => (pc ? reconcile() : startOver())).catch(failure => (error.value = failure))
+    /** Takes in a signal from a peer, if it's one, and from a peer connected to */
+    hear: (from: string, data: unknown) => {
+      const heard = parseSignal(data)
+      if (heard) connections.get(from)?.hear(heard)
     },
 
-    /** A remote track as it's pulled here, or undefined while it isn't */
-    track: (remote: Remote): Read<MediaStreamTrack | undefined> => trackOf(remote),
+    /** Sends a track to everyone, in place of the one of its kind; the one sent already is left for none */
+    send: (kind: Kind, track: MediaStreamTrack | undefined) => {
+      if (!track || local.get(kind) === track) return
+      local.set(kind, track)
+      for (const connection of connections.values()) connection.put(track)
+    },
+
+    /** A peer's connection as this page shows it, whether or not there's one now */
+    link: (peer: string): Link => linkOf(peer),
 
     close: () => {
       isClosed = true
-      current = undefined
-      pc?.close()
-      pc = undefined
-      for (const track of remoteTracks.values()) track.value = undefined
+      for (const connection of connections.values()) connection.stop()
+      connections.clear()
     }
   }
 }
 
-export type Media = ReturnType<typeof media>
+export type Media = ReturnType<typeof mesh>

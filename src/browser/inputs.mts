@@ -1,8 +1,8 @@
 // The camera, the microphone and the speaker, as reactive values: permissions as the browser reports them, the
 // devices there are, which one of each is chosen (remembered across visits), the tracks from the chosen ones, and
-// whether each is on. Turning one off disables its track rather than stopping it, so what's published keeps
-// flowing (silence, black) and the SFU never collects it as inactive. A track that ends, as when its device is
-// unplugged, is replaced from the default device
+// whether each is on. Turning one off disables its track rather than stopping it, so what's sent keeps flowing
+// (silence, black) and nothing renegotiates. A track that ends, as when its device is unplugged, is replaced from the
+// default device
 
 import { r, watch, own, untrack, type Read, type Write } from "bruh/reactive"
 import { frame, sampled } from "bruh/time"

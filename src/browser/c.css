@@ -72,6 +72,14 @@ summary {
   font-size: 14px;
 }
 
+.link {
+  padding: 0;
+  border: none;
+  background: none;
+  color: linktext;
+  text-decoration: underline;
+}
+
 video {
   display: block;
   width: 100%;
@@ -164,6 +172,13 @@ video {
   .waiting {
     left: auto;
     right: 8px;
+  }
+
+  .refused {
+    top: 8px;
+    bottom: auto;
+    left: 8px;
+    background: rgb(160 0 0 / 0.8);
   }
 }
 

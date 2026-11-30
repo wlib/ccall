@@ -1,28 +1,18 @@
-// The room: who's in it, by the peer id the actor gave each connection, with what each publishes on the SFU, and
-// what a peer proposes of it. One transition for the page, which shows what's pending with it, and the actor, which
-// decides with it after its rules
+// The room: who's in it, by the peer id the actor gave each connection, what a peer proposes of it, and the signals
+// peers send each other through it. One transition for the page, which shows what's pending with it, and the actor,
+// which decides with it after its rules. Media never passes through the room: each pair of peers connects directly
 
 import type { Decision } from "bruh/propose"
 import type { Subscription } from "send-push"
 
 export type Kind = "audio" | "video"
 
-/** A track a peer publishes on the SFU, by the name it was pushed under */
-export type Track = { name: string; kind: Kind }
-
-export type Peer = {
-  name: string
-  /** The SFU session the peer publishes in, once it has one */
-  session?: string
-  tracks: Track[]
-}
+export type Peer = { name: string }
 
 export type RoomState = { peers: Record<string, Peer> }
 
 /** What only the actor keeps, which never enters a frame */
 export type RoomPrivate = {
-  /** Each SFU session the proxy opened, by the peer it opened it for */
-  sessions: Record<string, string>
   /** Each device's push subscription, by the device id it keeps in localStorage */
   subscriptions: Record<string, Subscription>
   /** The device each peer said it's on, for not ringing it */
@@ -55,13 +45,6 @@ const ID = /^[\w-]{1,128}$/
 
 export const parseId = (x: unknown, what = "An id") =>
   typeof x === "string" && ID.test(x) ? x : fail(`${what} is letters, digits, _ and -`)
-
-const parseTrack = (x: unknown): Track => {
-  if (!isObject(x)) return fail("A track is { name, kind }")
-  const kind =
-    x.kind === "audio" || x.kind === "video" ? x.kind : fail("A track's kind is audio or video")
-  return { name: parseId(x.name, "A track's name"), kind }
-}
 
 const BASE64URL = /^[\w-]+$/
 
@@ -101,13 +84,12 @@ export const parseSubscription = (x: unknown): Subscription => {
 
 /**
  * What a peer proposes of the room, which the actor decides (bruh/propose): taking a place under a name, renaming
- * itself, saying which SFU session it publishes in and the tracks it has there, ringing the room's other devices,
- * and keeping or dropping this device's push subscription for rings, which the actor keeps privately
+ * itself, ringing the room's other devices, and keeping or dropping this device's push subscription for rings, which
+ * the actor keeps privately
  */
 export type Command =
   | { kind: "join"; name: string }
   | { kind: "rename"; name: string }
-  | { kind: "tracks"; session: string; tracks: Track[] }
   | { kind: "ring"; device?: string }
   | { kind: "subscribe"; device: string; subscription: Subscription }
   | { kind: "unsubscribe"; device: string }
@@ -119,10 +101,6 @@ export const parseCommand = (x: unknown): Command => {
     case "join":
     case "rename":
       return { kind: x.kind, name: parseName(x.name) }
-    case "tracks":
-      if (!Array.isArray(x.tracks)) return fail("Tracks are { session, tracks }")
-      if (x.tracks.length > 4) return fail("At most 4 tracks")
-      return { kind: "tracks", session: parseId(x.session, "A session"), tracks: x.tracks.map(parseTrack) }
     case "ring":
       return { kind: "ring", ...(x.device !== undefined && { device: parseId(x.device, "A device") }) }
     case "subscribe":
@@ -144,11 +122,9 @@ export const commanded = (state: RoomState, command: Command, by: string): Decis
   const changed = (made: Peer) => ({ state: { peers: { ...state.peers, [by]: made } } })
   switch (command.kind) {
     case "join":
-      return changed({ ...(peer ?? { tracks: [] }), name: command.name })
+      return changed({ ...peer, name: command.name })
     case "rename":
       return peer ? changed({ ...peer, name: command.name }) : { refused: "Join first" }
-    case "tracks":
-      return peer ? changed({ ...peer, session: command.session, tracks: command.tracks }) : { refused: "Join first" }
     default:
       return { state }
   }
@@ -160,3 +136,12 @@ export const keyOf = (command: Command) =>
 
 /** A room's id, as it appears in its path */
 export const ROOM = /^[\w-]{1,64}$/
+
+/**
+ * A signal for another peer, as a page sends it to the room, which passes `data` on without reading it: what the
+ * peers negotiate their connection with
+ */
+export type SignalTo = { kind: "signal"; to: string; data: unknown }
+
+/** A signal as the room passes it on, from the peer it came from */
+export type SignalFrom = { kind: "signal"; from: string; data: unknown }

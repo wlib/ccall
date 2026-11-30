@@ -1,4 +1,5 @@
-// The room's page: a lobby to choose devices and a name, then the call
+// The room's page: a lobby to choose devices and a name, then the call. Without the room's secret, which only its
+// whole link has, the lobby says why there's no joining
 
 import { r, watch, untrack, runIn, Scope, type Read } from "bruh/reactive"
 import { remote } from "bruh/rpc"
@@ -7,6 +8,7 @@ import { parseName } from "../../common/room.mts"
 import { call } from "../call.mts"
 import { connectRoom } from "../connection.mts"
 import { freshIceServers } from "../media.mts"
+import { keepSecret, keyOf } from "../secret.mts"
 import { audioContext, inputs as makeInputs, remembered } from "../inputs.mts"
 import { recorder } from "../recording.mts"
 import { ringing } from "../ring.mts"
@@ -23,10 +25,8 @@ const onLine = () => {
   return online as Read<boolean>
 }
 
-const messageOf = (error: unknown) =>
-  error === undefined ? "" : error instanceof Error ? error.message : String(error)
-
-export const App = ({ id }: { id: string }) => {
+export const App = ({ id, secret }: { id: string; secret: string | undefined }) => {
+  const key = secret === undefined ? undefined : keyOf(secret)
   const room = connectRoom(id)
   const { identity, stop } = room
   // As this connection's peer, as TURN credentials are given to a peer in the room alone
@@ -36,7 +36,7 @@ export const App = ({ id }: { id: string }) => {
       return me ? { authorization: `Bearer ${me.peer}:${me.secret}` } : {}
     }
   })
-  // The camera, the microphone and recording them last from the lobby through the call, as joining publishes the
+  // The camera, the microphone and recording them last from the lobby through the call, as joining sends the
   // lobby's own tracks, until Leave. After leaving there's no lobby, only a reload to join again, so the preview ends
   // with the call
   const capture = new Scope()
@@ -56,7 +56,8 @@ export const App = ({ id }: { id: string }) => {
     isWanted,
     iceServers: freshIceServers(() =>
       api.iceServers().catch(() => ({ iceServers: [{ urls: "stun:stun.cloudflare.com:3478" }] }))
-    )
+    ),
+    key
   })
   const rings = ringing({ id, room, pushKey: () => api.pushKey() })
   const recording = runIn(capture, () =>
@@ -109,7 +110,6 @@ export const App = ({ id }: { id: string }) => {
           ? "Connecting…"
           : "This room needs a connection. It joins once you're back online."
         : inCall.status.value ||
-          messageOf(inCall.media.value?.error.value) ||
           rings.status.value ||
           (others.value === 0
             ? "No one else is here"
@@ -120,6 +120,9 @@ export const App = ({ id }: { id: string }) => {
 
   const join = (event: SubmitEvent) => {
     event.preventDefault()
+    if (!secret) return
+    // So this device can open the room again without the fragment, as a ring opens it
+    keepSecret(id, secret)
     // Both need a click: sound, and asking to notify
     audioContext()
     if ("Notification" in globalThis && Notification.permission === "default")
@@ -137,6 +140,7 @@ export const App = ({ id }: { id: string }) => {
     capture.dispose()
   }
 
+  // The whole link, with the room's secret, which is in the address once the page has it
   const copyLink = () => void navigator.clipboard?.writeText(location.href)
 
   const Lobby = () => (
@@ -156,12 +160,23 @@ export const App = ({ id }: { id: string }) => {
           oninput={event => (name.value = event.currentTarget.value)}
         />
       </label>
-      <button
-        type="submit"
-        class="primary"
-      >
-        Join
-      </button>
+      {key ? (
+        <button
+          type="submit"
+          class="primary"
+        >
+          Join
+        </button>
+      ) : (
+        <p class="note">
+          This link is missing its key, the part after the #, so this device can't join the call. The key never
+          reaches the server, which keeps it out of the call. Open the whole link, as it was shared.
+        </p>
+      )}
+      <p class="note">
+        Everyone in a call sends their video straight to everyone else, so a call is for a handful of people: about 4
+        to 6 with video.
+      </p>
     </form>
   )
 
@@ -275,7 +290,15 @@ export const App = ({ id }: { id: string }) => {
       {() =>
         hasLeft.value ? (
           <p class="note">
-            <a href={location.href}>Join again</a> or <a href="/new">start a new room</a>
+            {/* A reload, as a link to this address with its fragment would go nowhere */}
+            <button
+              type="button"
+              class="link"
+              onclick={() => location.reload()}
+            >
+              Join again
+            </button>{" "}
+            or <a href="/new">start a new room</a>
             {() =>
               recording.url.value ? (
                 <span>

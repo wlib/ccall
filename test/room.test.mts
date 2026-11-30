@@ -160,38 +160,6 @@ test("a peer is told its identity first, and its keepalive is answered without t
   expect(ws.sent.length).toBe(before)
 })
 
-test("tracks name only a session the proxy opened for the same peer", async () => {
-  const context = fakeContext()
-  const room = await wake(context)
-  const a = await connect(room)
-  const b = await connect(room)
-  await propose(room, a, { kind: "join", name: "Ada" })
-  await propose(room, b, { kind: "join", name: "Bo" })
-  await room.opened(a.peer, "session-a")
-  expect(
-    (
-      await propose(room, b, { kind: "tracks", session: "session-a",
-        tracks: [{ name: "video-1", kind: "video" }]
-      })
-    )
-  ).toBe("That session isn't yours")
-  expect(
-    (
-      await propose(room, a, { kind: "tracks", session: "session-a",
-        tracks: [{ name: "video-1", kind: "video" }]
-      })
-    )
-  ).toBeUndefined()
-  expect((await room.read()).decided.state.peers[a.peer]).toEqual({
-    name: "Ada",
-    session: "session-a",
-    tracks: [{ name: "video-1", kind: "video" }]
-  })
-  // Gone, its sessions are no one's
-  await drop(room, context, a.ws)
-  expect((await room.read()).private.sessions).toEqual({})
-})
-
 test("a peer whose socket has gone quiet, its keepalive unanswered for a while, as when its network died, is dropped by the actor itself, so a page that comes back as a new peer isn't shown twice", async () => {
   const context = fakeContext()
   const room = await wake(context)

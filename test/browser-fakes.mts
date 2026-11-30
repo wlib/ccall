@@ -1,19 +1,19 @@
-// The browser's media as far as ccall uses it, minimally: tracks, a peer connection that names mids and follows the
-// signaling states, MediaStream and MediaRecorder, getUserMedia, and the SFU behind the Worker's procedures over a
-// fetch that a signal aborts, as bruh/rpc's remote calls it
+// The browser's media as far as ccall uses it, minimally: tracks, MediaStream and MediaRecorder, getUserMedia, and a
+// peer connection as far as perfect negotiation goes
 
-import { serve } from "bruh/rpc"
-import type { Description, IceServers, Negotiated, Remote } from "../src/common/api.mts"
+import type { IceServers } from "../src/common/api.mts"
+import type { Kind } from "../src/common/room.mts"
+import type { Description } from "../src/browser/media.mts"
 
 let tracks = 0
 
 export class FakeTrack extends EventTarget {
   id = `track-${++tracks}`
-  kind: "audio" | "video"
+  kind: Kind
   deviceId: string
   enabled = true
   readyState: MediaStreamTrackState = "live"
-  constructor(kind: "audio" | "video", deviceId = `${kind}-default`) {
+  constructor(kind: Kind, deviceId = `${kind}-default`) {
     super()
     this.kind = kind
     this.deviceId = deviceId
@@ -32,44 +32,58 @@ export class FakeTrack extends EventTarget {
   }
 }
 
-export class FakeTransceiver {
-  mid: string | null = null
-  direction: RTCRtpTransceiverDirection
-  isStopped = false
-  sender: { track: FakeTrack | null; replaceTrack(track: FakeTrack | null): Promise<void> }
-  receiver = { track: new FakeTrack("video", "remote") }
-  constructor(track: FakeTrack | null, direction: RTCRtpTransceiverDirection, mid?: string) {
-    this.direction = direction
-    this.mid = mid ?? null
-    this.sender = {
-      track,
-      async replaceTrack(next) {
-        this.track = next
-      }
-    }
+let senders = 0
+
+/** A transceiver's sending half: one per kind, with no track where the other side's offer made it */
+export class FakeSender {
+  id = `sender-${++senders}`
+  kind: Kind
+  track: FakeTrack | null
+  constructor(kind: Kind, track: FakeTrack | null) {
+    this.kind = kind
+    this.track = track
   }
-  stop() {
-    this.isStopped = true
-    this.direction = "stopped" as RTCRtpTransceiverDirection
+  async replaceTrack(track: FakeTrack | null) {
+    this.track = track
   }
 }
 
 const invalid = (what: string) => new DOMException(what, "InvalidStateError")
 
+let certificates = 0
+
+/**
+ * A peer connection as far as perfect negotiation goes. Its signaling states follow the platform's, an offer in
+ * have-local-offer rolling the local one back. Its descriptions' sdp is its fingerprint, its senders, and its ICE
+ * restarts, a line each, and its data channel's. It fires negotiationneeded while stable whenever what it sends, its
+ * channel, or its restarts are more than the last exchange settled, as after addTrack, createDataChannel, restartIce,
+ * or a return to stable with something still to send; a
+ * track event for each sender the other side's descriptions name; and an ICE candidate after each local description.
+ * `dtls()` says whether its remote description names the certificate of the connection it's really talking to
+ */
 export class FakePeerConnection extends EventTarget {
   /** Every one made, in order */
   static made: FakePeerConnection[] = []
-  /** The gathering state new ones start in: "complete" unless a test holds gathering */
-  static gathering: RTCIceGatheringState = "complete"
 
   config: RTCConfiguration
+  fingerprint = `a=fingerprint:sha-256 ${(++certificates).toString(16).padStart(2, "0")}:AB:CD`
   connectionState: RTCPeerConnectionState = "new"
-  iceGatheringState = FakePeerConnection.gathering
   signalingState: RTCSignalingState = "stable"
   localDescription: Description | null = null
   remoteDescription: Description | null = null
-  transceivers: FakeTransceiver[] = []
-  #mids = 0
+  /** Every remote description set, in order */
+  remotes: Description[] = []
+  senders: FakeSender[] = []
+  /** The other side's tracks, by its sender's id */
+  received = new Map<string, FakeTrack>()
+  candidates: RTCIceCandidateInit[] = []
+  restarts = 0
+  hasChannel = false
+  /** How many offers it made */
+  offers = 0
+  #settled = ""
+  #offered = ""
+  #isNeeded = false
 
   constructor(config: RTCConfiguration = {}) {
     super()
@@ -82,65 +96,137 @@ export class FakePeerConnection extends EventTarget {
   #check() {
     if (this.isClosed) throw invalid("The connection is closed")
   }
-  addTransceiver(track: FakeTrack, init: RTCRtpTransceiverInit = {}) {
-    this.#check()
-    const transceiver = new FakeTransceiver(track, init.direction ?? "sendrecv")
-    this.transceivers.push(transceiver)
-    return transceiver
+  #wanted() {
+    const sending = this.senders.flatMap(({ id, track }) => (track ? [id] : []))
+    return `${sending.join()}/${this.restarts}/${this.hasChannel}`
   }
-  getTransceivers() {
-    return [...this.transceivers]
+  #negotiate() {
+    if (this.#isNeeded) return
+    this.#isNeeded = true
+    setTimeout(() => {
+      this.#isNeeded = false
+      if (!this.isClosed && this.signalingState === "stable" && this.#wanted() !== this.#settled)
+        this.dispatchEvent(new Event("negotiationneeded"))
+    })
   }
-  async createOffer(): Promise<Description> {
-    this.#check()
-    return { type: "offer", sdp: "offer" }
+  #sdp() {
+    return [
+      "v=0",
+      this.fingerprint,
+      ...this.senders.flatMap(({ id, track }) => (track ? [`a=sender:${track.kind} ${id}`] : [])),
+      `a=restarts:${this.restarts}`,
+      ...(this.hasChannel ? ["m=application"] : [])
+    ].join("\r\n")
   }
-  async createAnswer(): Promise<Description> {
-    this.#check()
-    if (this.signalingState !== "have-remote-offer") throw invalid("Nothing to answer")
-    return { type: "answer", sdp: "answer" }
+  /** Takes in the senders the other side names, as tracks here, and a sender of each kind to send it back on */
+  #receive(sdp: string) {
+    for (const [, kind, id] of sdp.matchAll(/^a=sender:(audio|video) (\S+)$/gm)) {
+      if (this.received.has(id)) continue
+      const track = new FakeTrack(kind as Kind, "remote")
+      this.received.set(id, track)
+      if (!this.senders.some(sender => sender.kind === kind))
+        this.senders.push(new FakeSender(kind as Kind, null))
+      setTimeout(() => this.dispatchEvent(Object.assign(new Event("track"), { track })))
+    }
   }
-  async setLocalDescription(description: Description) {
+
+  addTrack(track: FakeTrack) {
     this.#check()
-    if (description.type === "offer") {
+    const sender =
+      this.senders.find(sender => sender.kind === track.kind && !sender.track) ??
+      new FakeSender(track.kind, null)
+    if (!this.senders.includes(sender)) this.senders.push(sender)
+    sender.track = track
+    this.#negotiate()
+    return sender
+  }
+  createDataChannel() {
+    this.#check()
+    this.hasChannel = true
+    this.#negotiate()
+  }
+  getSenders() {
+    return [...this.senders]
+  }
+  getConfiguration() {
+    return this.config
+  }
+  setConfiguration(config: RTCConfiguration) {
+    this.#check()
+    this.config = config
+  }
+  restartIce() {
+    this.restarts++
+    this.#negotiate()
+  }
+  async setLocalDescription(description?: Description | { type: "rollback" }) {
+    this.#check()
+    if (description?.type === "rollback") {
+      if (this.signalingState !== "have-local-offer") throw invalid(`A rollback in ${this.signalingState}`)
+      this.signalingState = "stable"
+      this.localDescription = null
+      return this.#negotiate()
+    }
+    const type = description?.type ?? (this.signalingState === "have-remote-offer" ? "answer" : "offer")
+    if (type === "offer") {
       if (this.signalingState !== "stable" && this.signalingState !== "have-local-offer")
         throw invalid(`An offer in ${this.signalingState}`)
-      for (const transceiver of this.transceivers) transceiver.mid ??= `local-${this.#mids++}`
       this.signalingState = "have-local-offer"
+      this.#offered = this.#wanted()
+      this.offers++
     } else {
       if (this.signalingState !== "have-remote-offer") throw invalid("An answer to nothing")
       this.signalingState = "stable"
+      this.#settled = this.#wanted()
     }
-    this.localDescription = description
+    this.localDescription = { type, sdp: this.#sdp() }
+    const candidate = `candidate:${this.offers} for ${this.fingerprint}`
+    setTimeout(() =>
+      this.dispatchEvent(
+        Object.assign(new Event("icecandidate"), {
+          candidate: { toJSON: () => ({ candidate, sdpMid: "0", sdpMLineIndex: 0 }) }
+        })
+      )
+    )
+    if (this.signalingState === "stable") this.#negotiate()
   }
-  /** An offer's sdp is "mids" and the mids it adds, as the fake SFU writes it */
   async setRemoteDescription(description: Description) {
     this.#check()
     if (description.type === "offer") {
       // As browsers do, an offer in have-local-offer rolls the local one back
-      for (const mid of description.sdp.split(" ").slice(1))
-        if (!this.transceivers.some(transceiver => transceiver.mid === mid))
-          this.transceivers.push(new FakeTransceiver(null, "recvonly", mid))
+      if (this.signalingState !== "stable" && this.signalingState !== "have-local-offer")
+        throw invalid(`An offer in ${this.signalingState}`)
       this.signalingState = "have-remote-offer"
     } else {
       if (this.signalingState !== "have-local-offer") throw invalid("An answer to nothing")
       this.signalingState = "stable"
+      this.#settled = this.#offered
     }
     this.remoteDescription = description
+    this.remotes.push(description)
+    this.#receive(description.sdp)
+    if (this.signalingState === "stable") this.#negotiate()
+  }
+  async addIceCandidate(candidate: RTCIceCandidateInit) {
+    this.#check()
+    if (!this.remoteDescription) throw invalid("A candidate before any description")
+    this.candidates.push(candidate)
   }
   close() {
     this.signalingState = "closed"
     this.connectionState = "closed"
   }
-  /** ICE gathering finishing */
-  gather() {
-    this.iceGatheringState = "complete"
-    this.dispatchEvent(new Event("icegatheringstatechange"))
-  }
-  /** The connection failing, as when the network goes */
-  fail() {
-    this.connectionState = "failed"
+  /** Its connection state changing, as when the network goes */
+  become(state: RTCPeerConnectionState) {
+    this.connectionState = state
     this.dispatchEvent(new Event("connectionstatechange"))
+  }
+  /** Whether DTLS would connect: each side's remote description names the other's certificate */
+  dtls(other: FakePeerConnection) {
+    return (
+      !!this.remoteDescription?.sdp.split("\r\n").includes(other.fingerprint) &&
+      !!other.remoteDescription?.sdp.split("\r\n").includes(this.fingerprint)
+    )
   }
 }
 
@@ -212,64 +298,6 @@ export const deferred = <T = void,>() => {
   return { promise, resolve, reject }
 }
 
-type Procedure = (...args: any[]) => unknown
-
-/**
- * The SFU behind the Worker's procedures, answering as Cloudflare's does: a push is answered, a pull is offered
- * with a new mid for each remote, a close is answered. `procedures` can be replaced to fail or hold a call
- */
-export const fakeSfu = () => {
-  let sessions = 0
-  let mids = 0
-  /** Every call that reached the SFU, in order */
-  const calls: { name: string; args: any[] }[] = []
-  const standard = {
-    open: async () => ({ session: `s${++sessions}` }),
-    push: async (
-      _session: string,
-      _offer: Description,
-      tracks: { mid: string; name: string }[]
-    ): Promise<Negotiated> => ({
-      description: { type: "answer", sdp: "answer" },
-      renegotiate: false,
-      tracks: tracks.map(({ mid, name }) => ({ mid, name }))
-    }),
-    pull: async (_session: string, remotes: Remote[]): Promise<Negotiated> => {
-      const tracks = remotes.map(({ session, name }) => ({ mid: `pulled-${mids++}`, session, name }))
-      return {
-        description: { type: "offer", sdp: ["mids", ...tracks.map(({ mid }) => mid)].join(" ") },
-        renegotiate: true,
-        tracks
-      }
-    },
-    renegotiate: async () => {},
-    close: async (_session: string, closed: string[], offer?: Description): Promise<Negotiated> => ({
-      description: offer && { type: "answer", sdp: "answer" },
-      renegotiate: false,
-      tracks: closed.map(mid => ({ mid, name: mid }))
-    })
-  }
-  const procedures: Record<string, Procedure> = { ...standard }
-  const served = serve(procedures, { base: "/c/room/sfu" })
-
-  /** fetch as bruh/rpc calls it, aborted by its signal like the platform's */
-  const fetch = (input: RequestInfo | URL, init: RequestInit = {}) =>
-    new Promise<Response>((resolve, reject) => {
-      const { signal } = init
-      if (signal?.aborted) return reject(signal.reason)
-      signal?.addEventListener("abort", () => reject(signal.reason), { once: true })
-      const name = String(input).split("/").pop()!
-      const args = JSON.parse(String(init.body))
-      calls.push({ name, args })
-      // Served as the Worker serves them, with anything else thrown answered as a 502
-      Promise.resolve()
-        .then(() => served(new Request(new URL(String(input), "https://ccall.test"), { ...init, signal: undefined })))
-        .then(resolve, error => resolve(new Response(String(error?.message ?? error), { status: 502 })))
-    })
-
-  return { calls, procedures, standard, fetch: fetch as typeof globalThis.fetch }
-}
-
 let credentials = 0
 
 /** The Worker's iceServers procedure, each answer with new TURN credentials for `ttl` seconds, or none for null */
@@ -296,7 +324,6 @@ export const credentialOf = (pc: FakePeerConnection) =>
 /** Puts the fakes in place of the platform's */
 export const installMedia = () => {
   FakePeerConnection.made = []
-  FakePeerConnection.gathering = "complete"
   FakeMediaRecorder.made = []
   const devices = fakeMediaDevices()
   Object.assign(globalThis, {
