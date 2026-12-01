@@ -131,3 +131,30 @@ test.prop([fc.array(step, { maxLength: 16 })], { numRuns: 40 })(
   "each proposal settles with its own outcome: refused with the actor's reason, accepted, or replaced where a newer proposal under its key took its place before the actor answered",
   run
 )
+
+test("signals go out on the socket once it's said who this connection is, and those heard are told to each listener until it stops", async () => {
+  const { PageSocket, sockets } = pageSockets()
+  vi.stubGlobal("WebSocket", PageSocket)
+  vi.stubGlobal("location", { href: "https://ccall.test/c/room" })
+  const room = connectRoom("room")
+  const heard: [string, unknown][] = []
+  const stop = room.signals((from, data) => heard.push([from, data]))
+  room.identity.value
+  // Before the socket says who it is, nothing goes out, and nothing heard is taken
+  room.signal("bo", "too soon")
+  await tick()
+  sockets[0].hear({ kind: "signal", from: "bo", data: "too soon" })
+  for (let i = 0; i < 5 && !room.identity.peek(); i++) await tick()
+
+  room.signal("bo", { sdp: "x" })
+  sockets[0].hear({ kind: "signal", from: "bo", data: { candidate: "c" } })
+  sockets[0].hear({ kind: "signal", data: "from no one" })
+  stop()
+  sockets[0].hear({ kind: "signal", from: "bo", data: "after" })
+
+  expect(sockets[0].sent.filter(sent => Object(sent).kind === "signal")).toEqual([
+    { kind: "signal", to: "bo", data: { sdp: "x" } }
+  ])
+  expect(heard).toEqual([["bo", { candidate: "c" }]])
+  room.stop()
+})

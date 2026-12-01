@@ -1,5 +1,5 @@
-// A token bucket per key, in memory. The room's actor holds these: it is the one place that sees every join, ring and
-// SFU call of its room, so it needs no binding or store of its own. Hibernation forgets them, and an object only
+// A token bucket per key, in memory. The room's actor holds these: it is the one place that sees every join, ring,
+// call and signal of its room, so it needs no binding or store of its own. Hibernation forgets them, and an object only
 // hibernates when nothing has used it for a while, so a client calling fast keeps the counts alive
 
 export type Limit = { capacity: number; per: number }
@@ -26,9 +26,14 @@ export const limiter = ({ capacity, per }: Limit) => {
   }
 }
 
-/** Joins per room, rings per room, and SFU calls per peer */
+/**
+ * Joins per room, rings per room, calls (for TURN credentials) per peer, and signals per peer: a peer joining a full
+ * room may send each of the 7 others a few descriptions and a few dozen candidates at once, as TURN alone gives
+ * several
+ */
 export const LIMITS = {
   join: { capacity: 20, per: 60_000 },
   ring: { capacity: 2, per: 30_000 },
-  sfu: { capacity: 60, per: 60_000 }
+  api: { capacity: 60, per: 60_000 },
+  signal: { capacity: 600, per: 60_000 }
 } satisfies Record<string, Limit>

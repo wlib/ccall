@@ -65,6 +65,8 @@ export const ringing = ({
     },
     /** Rings the room's other devices */
     ring: async () => {
+      // Said anew each time, even when it's the same
+      status.value = ""
       const outcome = await room.propose({ kind: "ring", device })
       status.value = outcome.kind === "refused" ? outcome.reason : outcome.kind === "accepted" ? "Rang" : ""
     }

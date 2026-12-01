@@ -1,5 +1,6 @@
 // The service worker: the one page kept for offline, so the app opens without a network to a page that says the room
-// needs one, and rings shown as notifications that open the room they came from
+// needs one, and rings shown as notifications that open the room they came from. A ring's address is the room's
+// without its secret, which the page gets back from what the device kept
 
 import { shell } from "bruh/sw"
 import type { NotificationData } from "../common/notifications.mts"
@@ -54,9 +55,11 @@ self.addEventListener(
     classify: request => {
       const url = new URL(request.url)
       if (request.method !== "GET" || url.origin !== origin) return "live"
-      // The start page (which reopens the last room) and rooms; /new and the room's own routes go to the Worker
+      // The start page (which reopens the last room), a new room, and rooms; the room's own routes go to the Worker
       if (request.mode === "navigate")
-        return url.pathname === "/" || /^\/c\/[\w-]*\/?$/.test(url.pathname) ? "page" : "live"
+        return url.pathname === "/" || url.pathname === "/new" || /^\/c\/[\w-]*\/?$/.test(url.pathname)
+          ? "page"
+          : "live"
       return url.pathname.startsWith("/assets/")
         ? "hashed"
         : BRAND.has(url.pathname)
@@ -91,7 +94,8 @@ self.addEventListener("notificationclick", event => {
   event.waitUntil(
     (async () => {
       const windows = await clients.matchAll({ type: "window", includeUncontrolled: true })
-      const open = windows.find(client => client.url === url)
+      // A room open already has its secret in its fragment, which the ring's address can't have
+      const open = windows.find(client => client.url.replace(/#.*$/, "") === url)
       if (open) return void (await open.focus())
       await clients.openWindow(url)
     })()

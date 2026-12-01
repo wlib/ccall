@@ -5,7 +5,7 @@
 import { type Answer, type Queue, propose as proposed, taken, toSend } from "bruh/propose"
 import { Room } from "../src/worker/room.mts"
 import type { Env } from "../src/worker/env.mts"
-import { type Command, type RoomState, keyOf } from "../src/common/room.mts"
+import { type Command, type RoomState, type SignalFrom, keyOf } from "../src/common/room.mts"
 
 /** Kept as a copy, as the platform keeps a value serialized, and kept across wakes */
 export const fakeDurableStorage = () => {
@@ -47,11 +47,18 @@ export class FakeSocket {
   deserializeAttachment() {
     return structuredClone(this.#attachment)
   }
-  /** What the actor said to it, but for its identity */
+  /** What the actor said to it of the room: neither its identity nor signals */
   answers() {
     return this.sent.flatMap(text => {
       const message = JSON.parse(text)
-      return message.kind === "hello" ? [] : [message as Answer<RoomState>]
+      return message.kind === "hello" || message.kind === "signal" ? [] : [message as Answer<RoomState>]
+    })
+  }
+  /** The signals other peers sent it */
+  signals() {
+    return this.sent.flatMap(text => {
+      const message = JSON.parse(text)
+      return message.kind === "signal" ? [message as SignalFrom] : []
     })
   }
   /** The room as it was last told it */

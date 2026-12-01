@@ -1,40 +1,43 @@
 // The camera, the microphone and the speaker, as reactive values: permissions as the browser reports them, the
 // devices there are, which one of each is chosen (remembered across visits), the tracks from the chosen ones, and
-// whether each is on. Turning one off disables its track rather than stopping it, so what's published keeps
-// flowing (silence, black) and the SFU never collects it as inactive. A track that ends, as when its device is
-// unplugged, is replaced from the default device
+// each one's machine (device.mts). Turning one off disables its track rather than stopping it, so what's sent keeps
+// flowing (silence, black) and nothing renegotiates. A track that ends, as when its device is unplugged or the system
+// takes it back, is replaced from the default device
 
-import { r, watch, own, untrack, type Read, type Write } from "bruh/reactive"
+import { r, watch, own, type Read, type Write } from "bruh/reactive"
 import { frame, sampled } from "bruh/time"
 import type { Kind } from "../common/room.mts"
-
-export type Permission = PermissionState | "unknown"
+import { type Device, type DeviceEvent, type Permission, UNASKED, isAskedWithoutPrompt, stepDevice } from "./device.mts"
 
 /**
- * A permission's state as it changes. Where it can't be asked about (Firefox's camera and microphone), it's
- * unknown until a request for media says
+ * A permission's state as it changes, and once the browser has first said it. Where it can't be asked about (older
+ * Firefox's camera and microphone), it's unknown until a request for media says
  */
-export const permission = (name: "camera" | "microphone"): Read<Permission> => {
+export const permission = (
+  name: "camera" | "microphone"
+): { state: Read<Permission>; known: Promise<void> } => {
   const state = r<Permission>("unknown")
   let status: PermissionStatus | undefined
   let isStopped = false
   const changed = () => {
     state.value = status!.state
   }
-  navigator.permissions?.query({ name: name as PermissionName }).then(
-    found => {
-      if (isStopped) return
-      status = found
-      state.value = found.state
-      found.addEventListener("change", changed)
-    },
-    () => {}
+  const known = Promise.resolve(
+    navigator.permissions?.query({ name: name as PermissionName }).then(
+      found => {
+        if (isStopped) return
+        status = found
+        state.value = found.state
+        found.addEventListener("change", changed)
+      },
+      () => {}
+    )
   )
   own(() => {
     isStopped = true
     status?.removeEventListener("change", changed)
   })
-  return state
+  return { state, known }
 }
 
 /** A string kept in localStorage under a key, where storage works */
@@ -63,19 +66,14 @@ export const remembered = (key: string): Write<string | undefined> => {
 
 const isSameDevices = (a: MediaDeviceInfo[], b: MediaDeviceInfo[]) =>
   a.length === b.length &&
-  a.every(
-    (device, i) =>
-      device.deviceId === b[i].deviceId && device.label === b[i].label && device.kind === b[i].kind
-  )
+  a.every((device, i) => device.deviceId === b[i].deviceId && device.label === b[i].label && device.kind === b[i].kind)
 
 /** The media devices there are, as they come and go, and once permission shows their labels */
 export const devices = (refresh: Read<unknown>[]) => {
   const list = r<MediaDeviceInfo[]>([], { isEqual: isSameDevices })
   const enumerate = async () => {
     try {
-      list.value = (await navigator.mediaDevices.enumerateDevices()).filter(
-        ({ deviceId }) => deviceId
-      )
+      list.value = (await navigator.mediaDevices.enumerateDevices()).filter(({ deviceId }) => deviceId)
     } catch {
       list.value = []
     }
@@ -103,61 +101,78 @@ const constraintsOf = (kind: Kind, deviceId: string | undefined): MediaTrackCons
 
 export type Input = {
   kind: Kind
-  permission: Read<Permission>
+  /** Where it is: asked for or not, live, or failed, with its permission and whether it's on */
+  state: Read<Device>
   /** The chosen device, or the default */
   chosen: Write<string | undefined>
-  /** Whether it's on: off disables the track */
-  on: Write<boolean>
   track: Read<MediaStreamTrack | undefined>
-  /** Why there's no track, if asking for one failed */
-  error: Read<DOMException | Error | undefined>
+  /** On or off: off disables the track, and on asks for one not asked for yet */
+  toggle: () => void
+  /** Asks for it again, as after it failed */
+  ask: () => Promise<void>
 }
 
+const KINDS = ["video", "audio"] as const
+
 /**
- * The inputs. Nothing is asked for until `start()`, which asks for both at once (one prompt), and then each again
- * as its chosen device changes. Everything stops with the current scope
+ * The inputs, each a device machine (device.mts) this drives. Nothing that would prompt is asked for until `start()`,
+ * which the page calls as it opens, asking for those that are on at once (one prompt), or one is turned on; what's
+ * granted already is asked for on its own, as is what's granted later, a device chosen anew, and a device whose track
+ * ended, from the default. One that's off is never asked for. Everything stops with the current scope
  */
 export const inputs = () => {
-  const permissions = { video: permission("camera"), audio: permission("microphone") }
+  const asking = { video: permission("camera"), audio: permission("microphone") }
+  const permissions = { video: asking.video.state, audio: asking.audio.state }
+  // Asked for only once the browser has said what's allowed, so what's denied is never asked for with what isn't: one
+  // request with a denied camera fails whole, with no prompt for the microphone. A browser that never says isn't
+  // waited on for long
+  const known = Promise.race([
+    Promise.all([asking.video.known, asking.audio.known]),
+    new Promise(resolve => setTimeout(resolve, 1_000))
+  ])
+  const states = { video: r(UNASKED), audio: r(UNASKED) }
   const tracks = { video: r<MediaStreamTrack>(), audio: r<MediaStreamTrack>() }
-  const errors = { video: r<DOMException | Error>(), audio: r<DOMException | Error>() }
   const chosen = { video: remembered("ccall-camera"), audio: remembered("ccall-microphone") }
-  const on = { video: r(true), audio: r(true) }
   const speaker = remembered("ccall-speaker")
-  const isStarted = r(false)
   const all = devices([permissions.video, permissions.audio, tracks.video, tracks.audio])
   // Requests per kind, so a slower earlier one never replaces a later one's track
   const asked = { video: 0, audio: 0 }
   let isStopped = false
 
+  const send = (kind: Kind, event: DeviceEvent) => {
+    states[kind].value = stepDevice(states[kind].peek(), event)
+  }
+
   const take = (kind: Kind, track: MediaStreamTrack) => {
     const previous = tracks[kind].peek()
-    track.enabled = on[kind].peek()
+    track.enabled = states[kind].peek().isOn
     track.addEventListener(
       "ended",
       () => {
-        if (tracks[kind].peek() !== track || isStopped) return
+        // One replaced already, or ended by its replacement opening, as some phones' cameras do, needs nothing
+        if (tracks[kind].peek() !== track || isStopped || states[kind].peek().kind === "asking") return
         tracks[kind].value = undefined
-        void ask([kind], true)
+        // Taken by another tab or app while this page is hidden, it's asked for once this page is seen again, so two
+        // pages don't take a camera back and forth for good
+        if (globalThis.document?.visibilityState !== "hidden") return void ask([kind], true)
+        document.addEventListener("visibilitychange", () => !isStopped && void ask([kind], true), { once: true })
       },
       { once: true }
     )
     tracks[kind].value = track
-    errors[kind].value = undefined
+    send(kind, { kind: "got" })
     // What was chosen is what this device is, so a default gets its id
     const { deviceId } = track.getSettings()
-    if (deviceId && chosen[kind].peek() !== deviceId && chosen[kind].peek() !== undefined)
-      chosen[kind].value = deviceId
+    if (deviceId && chosen[kind].peek() !== deviceId && chosen[kind].peek() !== undefined) chosen[kind].value = deviceId
     previous?.stop()
   }
 
-  /** Asks for tracks of the kinds given from their chosen devices, or the defaults */
+  /** Asks for tracks of the kinds given from their chosen devices, or the defaults, but those the browser denies */
   const ask = async (kinds: Kind[], isDefault = false) => {
-    const wanted = kinds.filter(kind => permissions[kind].peek() !== "denied")
+    for (const kind of kinds) send(kind, { kind: "ask" })
+    const wanted = kinds.filter(kind => states[kind].peek().kind === "asking")
     if (!wanted.length) return
-    const tickets = Object.fromEntries(wanted.map(kind => [kind, ++asked[kind]])) as Partial<
-      Record<Kind, number>
-    >
+    const tickets = Object.fromEntries(wanted.map(kind => [kind, ++asked[kind]])) as Partial<Record<Kind, number>>
     const constraints = (kind: Kind) =>
       wanted.includes(kind) && constraintsOf(kind, isDefault ? undefined : chosen[kind].peek())
     let stream: MediaStream
@@ -167,12 +182,22 @@ export const inputs = () => {
         audio: constraints("audio")
       })
     } catch (error) {
+      const { name } = error as DOMException
       // A chosen device that's gone is tried once more as the default
-      if ((error as DOMException).name === "OverconstrainedError" && !isDefault)
-        return ask(kinds, true)
+      if (name === "OverconstrainedError" && !isDefault) return ask(wanted, true)
+      // Both at once fail together, as for want of a camera, so each is tried alone, and only what fails fails. Refused,
+      // only what's granted already is tried alone, as the camera denied and the microphone allowed, so no prompt shows
+      // twice
+      const again =
+        wanted.length < 2
+          ? []
+          : name === "NotAllowedError"
+            ? wanted.filter(kind => permissions[kind].peek() === "granted")
+            : wanted
       for (const kind of wanted)
-        if (tickets[kind] === asked[kind]) errors[kind].value = error as DOMException
-      return
+        if (!again.includes(kind) && tickets[kind] === asked[kind] && !isStopped)
+          send(kind, { kind: "failed", error: name ?? "Error" })
+      return void (await Promise.all(again.map(kind => ask([kind], isDefault))))
     }
     for (const track of stream.getTracks()) {
       const kind = track.kind as Kind
@@ -181,22 +206,34 @@ export const inputs = () => {
     }
   }
 
-  // A device chosen anew, once started, is asked for
-  for (const kind of ["video", "audio"] as const)
+  for (const kind of KINDS) {
+    watch([permissions[kind]], () => send(kind, { kind: "permission", permission: permissions[kind].peek() }))
+    // A device chosen anew, once asked for, is asked for
     watch(
       [chosen[kind]],
       () => {
         const id = chosen[kind].peek()
-        if (isStarted.peek() && id !== tracks[kind].peek()?.getSettings().deviceId) void ask([kind])
+        const current = tracks[kind].peek()
+        if (states[kind].peek().kind === "unasked" || id === current?.getSettings().deviceId) return
+        // Many phones won't open a second camera while one is open
+        if (kind === "video") current?.stop()
+        void ask([kind])
       },
       { skipFirst: true }
     )
+  }
+
+  // What's granted, and not asked for yet, is asked for, which prompts for nothing
+  watch([states.video, states.audio], () => {
+    const kinds = KINDS.filter(kind => isAskedWithoutPrompt(states[kind].peek()))
+    if (kinds.length) void ask(kinds)
+  })
 
   // Off disables the track, whichever it is
   watch(() => {
-    for (const kind of ["video", "audio"] as const) {
+    for (const kind of KINDS) {
       const track = tracks[kind].value
-      if (track) track.enabled = on[kind].value
+      if (track) track.enabled = states[kind].value.isOn
     }
   })
 
@@ -208,11 +245,15 @@ export const inputs = () => {
 
   const inputOf = (kind: Kind): Input => ({
     kind,
-    permission: permissions[kind],
+    state: states[kind],
     chosen: chosen[kind],
-    on: on[kind],
     track: tracks[kind],
-    error: errors[kind]
+    toggle: () => {
+      send(kind, { kind: "toggle" })
+      const { kind: where, isOn } = states[kind].peek()
+      if (isOn && where === "unasked") void ask([kind])
+    },
+    ask: () => ask([kind])
   })
 
   return {
@@ -222,17 +263,22 @@ export const inputs = () => {
     microphones: r(() => all.value.filter(({ kind }) => kind === "audioinput")),
     /** Speakers, where the browser lets a page choose one */
     speakers: r(() =>
-      "setSinkId" in HTMLMediaElement.prototype
-        ? all.value.filter(({ kind }) => kind === "audiooutput")
-        : []
+      "setSinkId" in HTMLMediaElement.prototype ? all.value.filter(({ kind }) => kind === "audiooutput") : []
     ),
     speaker,
-    isStarted: isStarted as Read<boolean>,
-    /** Asks for the camera and microphone, which prompts where they aren't granted yet */
+    /**
+     * Asks for the camera and microphone that are on and aren't live, once the browser has said what's allowed, which
+     * prompts for those not granted yet
+     */
     start: async () => {
-      if (untrack(() => isStarted.value)) return
-      isStarted.value = true
-      await ask(["video", "audio"])
+      await known
+      if (isStopped) return
+      return ask(
+        KINDS.filter(kind => {
+          const { kind: where, isOn } = states[kind].peek()
+          return isOn && where !== "live" && where !== "asking"
+        })
+      )
     }
   }
 }

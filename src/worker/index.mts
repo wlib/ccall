@@ -1,14 +1,17 @@
-// The Worker: a new room at /, the page at /c/:room, the room's actor at /c/:room/sync, and the calls the page makes
-// under /c/:room/sfu and /c/:room/api. Everything else is a static file
+// The Worker: the page at /, /new and /c/:room, the room's actor at /c/:room/sync, and the calls the page makes
+// under /c/:room/api. Everything else is a static file. A new room is made by the page, as its link carries a secret
+// the Worker never sees
 
 import { context, serve } from "bruh/rpc"
 import type { ApiFunctions } from "../common/api.mts"
 import { ROOM } from "../common/room.mts"
-import { randomId } from "../common/utils/index.mts"
 import type { Env } from "./env.mts"
-import { type RoomCalls, sfuApi } from "./sfu.mts"
+import type { Authorized } from "./room.mts"
 
 export { Room } from "./room.mts"
+
+/** What the calls ask of the room's actor */
+type RoomCalls = { authorize(credential: string): Promise<Authorized> }
 
 type ApiContext = { env: Env; room: RoomCalls; credential: string }
 
@@ -64,13 +67,10 @@ const page = async (request: Request, env: Env) => {
 
 export default {
   async fetch(request, env) {
-    const url = new URL(request.url)
-    const { pathname } = url
+    const { pathname } = new URL(request.url)
 
-    if (request.method === "GET" && (pathname === "/" || pathname === "/new"))
-      return Response.redirect(new URL(`/c/${randomId()}`, url).href, 302)
-
-    if (request.method === "GET" && pathname === "/c/") return page(request, env)
+    if (request.method === "GET" && (pathname === "/" || pathname === "/new" || pathname === "/c/"))
+      return page(request, env)
 
     const [, room, rest] = pathname.match(/^\/c\/([^/]+)(\/.*)?$/) ?? []
     if (!room) return env.ASSETS.fetch(request)
@@ -81,13 +81,12 @@ export default {
       return request.method === "GET" ? page(request, env) : new Response(null, { status: 405 })
     if (rest === "/sync") return actor().fetch(request)
     // Each room's own, so a call is always about the room in its path
-    const calls = { room: actor() as unknown as RoomCalls, credential: credentialOf(request), env }
-    if (rest.startsWith("/sfu/"))
-      return serve(sfuApi, { base: `/c/${room}/sfu` })(request, {
-        ...calls,
-        fetch: (input: RequestInfo | URL, init?: RequestInit) => fetch(input, init)
+    if (rest.startsWith("/api/"))
+      return serve(api, { base: `/c/${room}/api` })(request, {
+        room: actor() as unknown as RoomCalls,
+        credential: credentialOf(request),
+        env
       })
-    if (rest.startsWith("/api/")) return serve(api, { base: `/c/${room}/api` })(request, calls)
 
     return new Response("Not found", { status: 404 })
   }
