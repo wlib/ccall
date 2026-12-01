@@ -36,11 +36,25 @@ export const keptSecret = (room: string) => {
   }
 }
 
-/** Keeps a room's secret on this device, where storage works */
+/** Which room this device was last in */
+const LAST = "ccall-last-room"
+
+/** Keeps a room's secret on this device, where storage works, as the room it was last in */
 export const keepSecret = (room: string, secret: string) => {
   try {
     localStorage.setItem(keptAs(room), secret)
+    localStorage.setItem(LAST, room)
   } catch {}
+}
+
+/** The room this device was last in, while it keeps that room's secret, as the installed app opens it again */
+export const lastRoom = () => {
+  try {
+    const room = localStorage.getItem(LAST) ?? undefined
+    return room && keptSecret(room) ? room : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /**

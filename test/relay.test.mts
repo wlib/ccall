@@ -76,7 +76,8 @@ test.prop([fc.array(step, { maxLength: 40 })], { numRuns: 100 })(
           const before = room.read()
           await room.webSocketMessage(page.ws as unknown as WebSocket, send(to.peer, step.data))
           if (page.isIn && to.isIn && page !== to)
-            expected.get(to.peer)!.push({ kind: "signal", from: page.peer, data: step.data })
+            // As JSON carries it, which has no -0
+            expected.get(to.peer)!.push({ kind: "signal", from: page.peer, data: JSON.parse(JSON.stringify(step.data)) })
           expect(room.read()).toEqual(before)
           break
         }

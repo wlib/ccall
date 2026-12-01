@@ -9,6 +9,7 @@ import {
   keepSecret,
   keptSecret,
   keyOf,
+  lastRoom,
   newSecret,
   secretOf,
   sign,
@@ -175,4 +176,19 @@ test("a room's secret is kept by the room's id, and read back only as a secret, 
   storage(true)
   expect(() => keepSecret("room-a", first)).not.toThrow()
   expect(keptSecret("room-a")).toBeUndefined()
+})
+
+test("the room last kept is the one the app opens again, while its secret is kept, and none where storage is blocked", () => {
+  const items = storage()
+  expect(lastRoom()).toBeUndefined()
+  keepSecret("room-a", newSecret())
+  keepSecret("room-b", newSecret())
+  expect(lastRoom()).toBe("room-b")
+  keepSecret("room-a", newSecret())
+  expect(lastRoom()).toBe("room-a")
+  items.delete("ccall-secret:room-a")
+  expect(lastRoom()).toBeUndefined()
+
+  storage(true)
+  expect(lastRoom()).toBeUndefined()
 })

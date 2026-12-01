@@ -15,6 +15,7 @@
 import { r, type Read, type Write } from "bruh/reactive"
 import type { IceServers } from "../common/api.mts"
 import type { Kind } from "../common/room.mts"
+import { type PeerEvent, type PeerStatus, stepPeer } from "./peer.mts"
 import { isSigned, sign } from "./secret.mts"
 
 export type Description = { type: "offer" | "answer"; sdp: string }
@@ -50,17 +51,12 @@ export const parseSignal = (x: unknown): Signal | undefined => {
     : undefined
 }
 
-/** Why a connection is refused when a description's MAC doesn't hold */
-export const UNVERIFIED =
-  "Not verified: their link has another key, or something between you changed the connection"
-
 /** A connection to another peer, as this page shows it */
 export type Link = {
   /** The peer's tracks, as they arrive */
   tracks: Read<MediaStreamTrack[]>
-  state: Read<RTCPeerConnectionState>
-  /** Why the connection was refused, if it was */
-  refused: Read<string | undefined>
+  /** Where the connection is (peer.mts) */
+  status: Read<PeerStatus>
 }
 
 /**
@@ -109,25 +105,24 @@ export const mesh = ({
   const local = new Map<Kind, MediaStreamTrack>()
   const connections = new Map<string, ReturnType<typeof connect>>()
   /** What each peer's connection shows, made once per peer and kept */
-  const links = new Map<
-    string,
-    {
-      tracks: Write<MediaStreamTrack[]>
-      state: Write<RTCPeerConnectionState>
-      refused: Write<string | undefined>
-    }
-  >()
+  const links = new Map<string, { tracks: Write<MediaStreamTrack[]>; status: Write<PeerStatus> }>()
   let isClosed = false
 
   const linkOf = (peer: string) => {
     let link = links.get(peer)
     if (!link)
-      links.set(peer, (link = { tracks: r<MediaStreamTrack[]>([]), state: r("new"), refused: r() }))
+      links.set(peer, (link = { tracks: r<MediaStreamTrack[]>([]), status: r<PeerStatus>("connecting") }))
     return link
+  }
+
+  const tell = (peer: string, event: PeerEvent) => {
+    const { status } = linkOf(peer)
+    status.value = stepPeer(status.peek(), event)
   }
 
   const connect = (peer: string) => {
     const link = linkOf(peer)
+    tell(peer, { kind: "connect" })
     const isPolite = me < peer
     let isStopped = false
     let pc: RTCPeerConnection | undefined
@@ -146,7 +141,7 @@ export const mesh = ({
       })
       connection.addEventListener("connectionstatechange", () => {
         if (isStopped) return
-        link.state.value = connection.connectionState
+        tell(peer, { kind: "state", state: connection.connectionState })
         if (connection.connectionState === "failed") step(restart)
       })
       connection.createDataChannel("ccall")
@@ -208,11 +203,11 @@ export const mesh = ({
       isStopped = true
       pc?.close()
       link.tracks.value = []
-      link.state.value = "closed"
+      tell(peer, { kind: "state", state: "closed" })
     }
 
     const refuse = () => {
-      link.refused.value = UNVERIFIED
+      tell(peer, { kind: "refused" })
       stop()
     }
 

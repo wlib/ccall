@@ -11,7 +11,7 @@ import type { Kind, RoomState } from "../src/common/room.mts"
 import { call } from "../src/browser/call.mts"
 import type { Identity, Room } from "../src/browser/connection.mts"
 import { inputs as makeInputs } from "../src/browser/inputs.mts"
-import { freshIceServers, mesh, type Signal, UNVERIFIED } from "../src/browser/media.mts"
+import { freshIceServers, mesh, type Signal } from "../src/browser/media.mts"
 import { recorder } from "../src/browser/recording.mts"
 import { keyOf, newSecret } from "../src/browser/secret.mts"
 import {
@@ -134,7 +134,7 @@ const expectConnected = ({ meshes, open, between }: World, sending: Sending) => 
       expect(sent.map(({ track }) => track).sort()).toEqual(Object.values(sending[b]).sort())
       expect(sent.every(({ id }) => x.received.has(id))).toBe(true)
       const link = meshes[a].link(b)
-      expect(link.refused.peek()).toBeUndefined()
+      expect(link.status.peek()).not.toBe("not verified")
       expect(link.tracks.peek().map(({ kind }) => kind).sort()).toEqual(
         Object.keys(sending[b]).sort()
       )
@@ -224,8 +224,7 @@ test.prop([fc.constantFrom("swapped", "secret")])(
     await setup.drain()
     // Whichever side hears a description first refuses it, and tells the other, which shows it too
     for (const link of [setup.meshes.a.link("b"), setup.meshes.b.link("a")]) {
-      expect(link.refused.peek()).toBe(UNVERIFIED)
-      expect(link.state.peek()).toBe("closed")
+      expect(link.status.peek()).toBe("not verified")
       expect(link.tracks.peek()).toEqual([])
     }
     for (const pc of FakePeerConnection.made) {
@@ -253,7 +252,8 @@ test.prop([fc.constantFrom("offer", "answer"), fc.nat(3)], { numRuns: 12 })(
       },
       { timeout: 3_000 }
     )
-    expect(dropped).toBeGreaterThan(drops)
+    // At least one was dropped; the rest may never be sent, as the other side's own offer can settle the pair first
+    expect(dropped).toBeGreaterThan(0)
   }
 )
 
@@ -284,7 +284,7 @@ test("a peer leaving has its connection closed, and closing the mesh closes ever
   const [toB] = setup.between("a", "b")!
   setup.meshes.a.peers(["a", "c"])
   expect(toB.isClosed).toBe(true)
-  expect(setup.meshes.a.link("b").state.peek()).toBe("closed")
+  expect(setup.meshes.a.link("b").status.peek()).toBe("gone")
   expect(setup.meshes.a.link("b").tracks.peek()).toEqual([])
   expect(setup.open("a")).toHaveLength(1)
 
@@ -296,12 +296,15 @@ test("a peer leaving has its connection closed, and closing the mesh closes ever
   expect(FakePeerConnection.made.every(pc => pc.isClosed)).toBe(true)
 })
 
-test("a connection that fails restarts ICE with servers asked for anew, and renegotiates", async () => {
+test("a connection that fails restarts ICE with servers asked for anew, renegotiates, and shows it's reconnecting until it's back", async () => {
   const secret = newSecret()
   const setup = world({ a: secret, b: secret })
   setup.meshes.a.send("video", new FakeTrack("video") as never)
   await setup.drain()
   const [x] = setup.between("a", "b")!
+  expect(setup.meshes.a.link("b").status.peek()).toBe("connecting")
+  x.become("connected")
+  expect(setup.meshes.a.link("b").status.peek()).toBe("connected")
   const asked = setup.asked.filter(id => id === "a").length
   const offers = x.offers
   x.become("failed")
@@ -310,9 +313,9 @@ test("a connection that fails restarts ICE with servers asked for anew, and rene
   expect(x.restarts).toBe(1)
   expect(x.offers).toBe(offers + 1)
   expect(x.signalingState).toBe("stable")
-  expect(setup.meshes.a.link("b").state.peek()).toBe("failed")
+  expect(setup.meshes.a.link("b").status.peek()).toBe("reconnecting")
   x.become("connected")
-  expect(setup.meshes.a.link("b").state.peek()).toBe("connected")
+  expect(setup.meshes.a.link("b").status.peek()).toBe("connected")
 })
 
 test("what isn't a signal, or comes from no one connected to, is ignored", async () => {
@@ -327,7 +330,7 @@ test("what isn't a signal, or comes from no one connected to, is ignored", async
   const [pc] = FakePeerConnection.made
   expect([pc.remotes, pc.candidates]).toEqual([[], []])
   expect(pc.signalingState).toBe("have-local-offer")
-  expect(setup.meshes.a.link("b").refused.peek()).toBeUndefined()
+  expect(setup.meshes.a.link("b").status.peek()).toBe("connecting")
 })
 
 //#endregion

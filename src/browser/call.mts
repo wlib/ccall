@@ -16,20 +16,22 @@ export const call = ({
   name,
   isWanted,
   iceServers,
-  key
+  key,
+  refused = () => {}
 }: {
   id: string
   room: Pick<Room, "decided" | "identity" | "propose" | "signal" | "signals">
   inputs: Inputs
   name: Read<string>
-  /** Whether to be in the call: the person pressed Join */
+  /** Whether to be in the call: from opening the link until a refusal or Leave */
   isWanted: Read<boolean>
   /** The ICE servers to connect with, asked for on each new connection */
   iceServers: () => Promise<RTCIceServer[]>
   /** The room's key, from the secret in its link, without which there's no joining */
   key: Promise<CryptoKey> | undefined
+  /** Called with why the room refused a join, as when it's full */
+  refused?: (reason: string) => void
 }) => {
-  const status = r("")
   const current = r<Media>()
   /** This connection's peer, while the room as decided has it */
   const member = r(() => {
@@ -40,12 +42,10 @@ export const call = ({
   // Each connection joins as itself, once wanted
   watch([room.identity, isWanted], () => {
     if (!room.identity.peek() || !isWanted.peek() || !key) return
-    status.value = "Joining…"
     // A join a newer one replaced leaves the newer to say how it went, and one whose connection is gone is made again
     // once the next connection says who it is
     void room.propose({ kind: "join", name: name.peek() }).then(outcome => {
-      if (outcome.kind === "refused") status.value = outcome.reason
-      else if (outcome.kind === "accepted") status.value = ""
+      if (outcome.kind === "refused") refused(outcome.reason)
     })
   })
 
@@ -66,8 +66,8 @@ export const call = ({
   })
 
   return {
-    /** What's wrong with being in the call, if anything */
-    status: status as Read<string>,
+    /** This connection's peer, while the room as decided has it */
+    member,
     /** This membership's connections, while there are any */
     media: current as Read<Media | undefined>
   }

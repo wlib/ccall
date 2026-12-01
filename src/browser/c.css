@@ -1,212 +1,1042 @@
-:root {
-  color-scheme: light dark;
-}
+/* ccall's one page: the call, or a sentence in its place. Its look is bruh's docs' (bruhjs.com): oklch ink on paper, two
+   radial blobs behind everything with grain over them, and a header whose blur fades out below it. Its controls are
+   notunh's: a sheet at the foot of the screen, round buttons, pills, muted type, and room for a finger. Mobile first,
+   sized by container queries and clamp, and inside the screen's safe areas */
 
-* {
+*,
+::before,
+::after {
   box-sizing: border-box;
 }
 
-html,
-body {
-  height: 100%;
-}
+:root {
+  --ink: oklch(24% 0.01 278);
+  --muted: oklch(48% 0.02 278);
+  --paper: oklch(98% 0.01 220);
+  /* Cards and sheets over the blobs, and the fields in them */
+  --surface: oklch(99.5% 0.004 275 / 78%);
+  --solid: oklch(99% 0.004 275);
+  --raised: oklch(94.5% 0.01 275);
+  --rule: oklch(88% 0.01 220);
+  --accent: oklch(55% 0.22 255);
+  --on-accent: oklch(99% 0.005 255);
+  --danger: oklch(56% 0.2 25);
+  --on-danger: oklch(99% 0.005 25);
+  --positive: oklch(66% 0.17 152);
+  /* Behind and over the videos, the same in either theme, as a video is */
+  --stage: oklch(26% 0.02 278);
+  --on-stage: oklch(97% 0.005 278);
+  --scrim: oklch(18% 0.02 278 / 55%);
+  /* The two blobs behind everything, the header's tint, and how strong the grain over them is */
+  --blob-start: oklch(92% 0.025 275 / 80%);
+  --blob-end: oklch(88% 0.11 360 / 60%);
+  --tint: oklch(98% 0.025 275);
+  --grain: 40%;
+  --blobs:
+    radial-gradient(circle 100vmax at 0% 0%, var(--blob-start), transparent),
+    radial-gradient(circle 100vmax at 100% 100%, var(--blob-end), transparent);
 
-body {
-  margin: 0;
+  --radius-l: 1.125rem;
+  --radius-m: 0.75rem;
+  --radius-s: 0.5rem;
+  /* The least a control takes up for a finger, however small it's drawn */
+  --tap: max(44px, 2.75rem);
+  --shadow: 0 10px 30px oklch(23% 0.03 278 / 0.16), 0 1px 3px oklch(23% 0.03 278 / 0.12);
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --page-inline: max(1rem, env(safe-area-inset-left), env(safe-area-inset-right));
+
+  color-scheme: light dark;
   font-family:
+    ui-sans-serif,
     system-ui,
     -apple-system,
-    Segoe UI,
+    "Segoe UI",
     Roboto,
+    Helvetica,
     sans-serif;
-  display: grid;
-  grid-template-rows: auto 1fr;
-  gap: 12px;
-  padding: 12px;
+  line-height: 1.45;
+  color: var(--ink);
+  background: var(--blobs), var(--paper);
+  background-attachment: fixed;
+  accent-color: var(--accent);
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+
+  /* Grain, over the same blobs, so they look printed rather than rendered */
+  &::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    --noise: url("data:image/svg+xml,%3Csvg viewBox='0 0 100 100' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='turbulence' baseFrequency='6' numOctaves='1' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)'/%3E%3C/svg%3E");
+    background-image: var(--blobs), var(--noise);
+    mix-blend-mode: hard-light;
+    opacity: var(--grain);
+  }
 }
 
-header {
+@media (prefers-color-scheme: dark) {
+  :root {
+    --ink: oklch(94% 0.008 278);
+    --muted: oklch(76% 0.02 278);
+    --paper: oklch(20% 0.012 278);
+    --surface: oklch(24% 0.014 278 / 78%);
+    --solid: oklch(23% 0.014 278);
+    --raised: oklch(29% 0.016 278);
+    --rule: oklch(35% 0.018 278);
+    --accent: oklch(78% 0.11 262);
+    --on-accent: oklch(20% 0.03 262);
+    --danger: oklch(66% 0.19 25);
+    --on-danger: oklch(18% 0.03 25);
+    --positive: oklch(76% 0.16 152);
+    --stage: oklch(14% 0.012 278);
+    --blob-start: oklch(34% 0.07 275 / 70%);
+    --blob-end: oklch(32% 0.1 360 / 45%);
+    --tint: oklch(21% 0.015 275);
+    --grain: 25%;
+    --shadow: 0 10px 30px oklch(0% 0 0 / 0.45), 0 1px 3px oklch(0% 0 0 / 0.35);
+  }
+}
+
+body {
+  container: page / inline-size;
   display: grid;
-  grid-template-columns: 1fr auto;
-  align-items: center;
-  gap: 12px;
+  grid-template-rows: auto minmax(0, 1fr);
+  min-block-size: 100svh;
+  margin: 0;
+}
+
+/* The call fills the screen and never scrolls */
+html:has(.call) {
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+body:has(.call) {
+  block-size: 100dvh;
 }
 
 main {
-  min-height: 0;
+  container: main / inline-size;
+  min-block-size: 0;
 }
 
-.status {
-  font-size: 14px;
-  opacity: 0.8;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+main:has(.call) {
+  container-type: size;
 }
 
-.pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border: none;
-  border-radius: 999px;
-  font: inherit;
-  font-size: 12px;
-  color: inherit;
-  background: color-mix(in oklab, canvas, canvastext 12%);
-  cursor: copy;
+h1,
+h2,
+p {
+  margin: 0;
 }
 
 button,
-summary {
+input,
+select {
   font: inherit;
+  color: inherit;
+}
+
+button {
   cursor: pointer;
 }
 
-.primary {
-  padding: 8px 16px;
+a {
+  color: var(--accent);
+  text-underline-offset: 0.15em;
 }
 
-.note {
-  font-size: 14px;
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+/* The one display style, for a name said large */
+.display {
+  font-size: clamp(1.5rem, 7cqi, 2rem);
+  font-weight: 800;
+  letter-spacing: -0.035em;
+  line-height: 1.05;
+  text-wrap: balance;
+}
+
+/* Icons drawn in the text's color, sized to the text */
+
+.icon {
+  display: inline-block;
+  flex: none;
+  inline-size: 1.25em;
+  block-size: 1.25em;
+  background: currentColor;
+  mask: var(--icon) center / contain no-repeat;
+}
+
+.icon-mic {
+  --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><rect x='9' y='3' width='6' height='11' rx='3'/><path d='M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21'/></svg>");
+}
+
+.icon-mic-off {
+  --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M15 10V6a3 3 0 0 0-5.6-1.5M9 9v2a3 3 0 0 0 4.6 2.5M5.5 11a6.5 6.5 0 0 0 10.4 5.2M18.5 11a6.5 6.5 0 0 1-.5 2.5M12 17.5V21M4 4l16 16'/></svg>");
+}
+
+.icon-camera {
+  --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><rect x='3' y='6' width='12' height='12' rx='2.5'/><path d='m15 10.5 5-3v9l-5-3'/></svg>");
+}
+
+.icon-camera-off {
+  --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M9 6h3.5A2.5 2.5 0 0 1 15 8.5V12m0 3.5A2.5 2.5 0 0 1 12.5 18h-7A2.5 2.5 0 0 1 3 15.5v-7A2.5 2.5 0 0 1 5 6.1M15 10.5l5-3v9l-3-1.8M3 3l18 18'/></svg>");
+}
+
+.icon-bell {
+  --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15zM10 21h4'/></svg>");
+}
+
+.icon-more {
+  --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'><circle cx='5.5' cy='12' r='2'/><circle cx='12' cy='12' r='2'/><circle cx='18.5' cy='12' r='2'/></svg>");
+}
+
+.icon-leave {
+  --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M3.5 14.5c4.7-4.7 12.3-4.7 17 0l-2 2.5-3.5-1.3v-2.6a9 9 0 0 0-6 0v2.6L5.5 17z'/></svg>");
+}
+
+.icon-link {
+  --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M10 13.5a4 4 0 0 0 6 .4l3-3a4 4 0 0 0-5.7-5.7l-1.5 1.5M14 10.5a4 4 0 0 0-6-.4l-3 3a4 4 0 0 0 5.7 5.7l1.5-1.5'/></svg>");
+}
+
+.icon-check {
+  --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'><path d='m5 12.5 4.5 4.5L19 7.5'/></svg>");
+}
+
+.icon-alert {
+  --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M10.3 4 2.6 17.5A2 2 0 0 0 4.3 20.5h15.4a2 2 0 0 0 1.7-3L13.7 4a2 2 0 0 0-3.4 0zM12 9.5v4M12 17h.01'/></svg>");
+}
+
+.icon-person {
+  --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.5' stroke-linecap='round'><circle cx='12' cy='8' r='4'/><path d='M4.5 20.5a7.5 7.5 0 0 1 15 0'/></svg>");
+}
+
+.icon-key {
+  --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><circle cx='8' cy='15' r='4.5'/><path d='m11.2 11.8 8.3-8.3M16.5 6.5l2.5 2.5M14 9l2 2'/></svg>");
+}
+
+.icon-close {
+  --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.25' stroke-linecap='round'><path d='M6.5 6.5l11 11M17.5 6.5l-11 11'/></svg>");
+}
+
+.icon-record {
+  --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2'><circle cx='12' cy='12' r='8'/><circle cx='12' cy='12' r='4' fill='black'/></svg>");
+}
+
+.icon-save {
+  --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 19.5h14'/></svg>");
+}
+
+.icon-share {
+  --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M12 15V3.5M8 7.5l4-4 4 4M7 11H5.5v9.5h13V11H17'/></svg>");
+}
+
+.icon-sound {
+  --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'><path d='M4 9.5h3.5L12 5.5v13l-4.5-4H4zM15.5 9a4 4 0 0 1 0 6M18 6.5a7.5 7.5 0 0 1 0 11'/></svg>");
+}
+
+/* Waiting, as a connection is: an arc that turns */
+.icon-pending {
+  --icon: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.5' stroke-linecap='round'><path d='M12 4a8 8 0 1 1-8 8'/></svg>");
+  animation: turn 1s linear infinite;
+}
+
+@keyframes turn {
+  to {
+    rotate: 1turn;
+  }
+}
+
+/* The header, sticky, on a tint that fades into the page, with a blur that reaches past it and fades out, so
+   there's no edge where it stops */
+
+body > header {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem;
+  padding: max(0.5rem, env(safe-area-inset-top)) var(--page-inline) 0.5rem;
+  background-image: linear-gradient(
+    to top,
+    transparent,
+    color-mix(in oklch, var(--tint) 60%, transparent) 1em,
+    color-mix(in oklch, var(--tint) 90%, transparent)
+  );
+
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 0 0 -1em;
+    z-index: -1;
+    pointer-events: none;
+    backdrop-filter: blur(0.5em);
+    mask: linear-gradient(to top, transparent, white 2em, white);
+  }
+
+  & .brand {
+    font-size: 1.15rem;
+    font-weight: 800;
+    letter-spacing: -0.03em;
+    color: inherit;
+    text-decoration: none;
+  }
+
+  & .status {
+    min-inline-size: 0;
+    overflow: hidden;
+    font-size: 1rem;
+    color: var(--ink);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+
+/* A small action drawn as a pill, still a finger's size to tap */
+.pill {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35em;
+  min-block-size: 2.25rem;
+  padding: 0 0.85rem;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  background: var(--surface);
+  font-size: 0.85rem;
+  font-weight: 600;
+  white-space: nowrap;
+
+  &::after {
+    content: "";
+    position: absolute;
+    inset: min(0px, (100% - var(--tap)) / 2);
+  }
+}
+
+/* Buttons, fields, notes and cards, as notunh draws them */
+
+.button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45em;
+  min-block-size: var(--tap);
+  padding: 0.25rem 1.25rem;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  background: var(--raised);
+  font-weight: 600;
+  color: var(--ink);
+  text-decoration: none;
+
+  &:hover {
+    border-color: var(--muted);
+  }
+
+  &.primary {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+
+  &.large {
+    min-block-size: 3.5rem;
+    padding-inline: 2.5rem;
+    font-size: 1.2rem;
+  }
+
+  &.recording {
+    border-color: var(--danger);
+    color: var(--danger);
+  }
 }
 
 .link {
   padding: 0;
   border: none;
   background: none;
-  color: linktext;
+  color: var(--accent);
+  font-weight: 600;
   text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+.round {
+  display: grid;
+  place-items: center;
+  inline-size: var(--tap);
+  aspect-ratio: 1;
+  padding: 0;
+  border: 1px solid var(--rule);
+  border-radius: 50%;
+  background: var(--solid);
+}
+
+.card {
+  display: grid;
+  align-content: start;
+  gap: 1rem;
+  padding: clamp(1rem, 5cqi, 1.5rem);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(1.5rem);
+}
+
+.field {
+  display: grid;
+  gap: 0.3rem;
+
+  & > span {
+    font-size: 0.75rem;
+    font-weight: 650;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--muted);
+  }
+}
+
+/* At least 16px so iOS doesn't zoom in on focus, and a chevron in the text's color */
+input:not([type="checkbox"]),
+select {
+  min-block-size: var(--tap);
+  inline-size: 100%;
+  padding: 0.5rem 0.85rem;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-m);
+  background-color: var(--raised);
+  font-size: max(1rem, 16px);
+}
+
+select {
+  appearance: none;
+  padding-inline-end: 2rem;
+  background-image:
+    linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position:
+    calc(100% - 1.05rem) 55%,
+    calc(100% - 0.75rem) 55%;
+  background-size: 0.3rem 0.3rem;
+  background-repeat: no-repeat;
+}
+
+/* Under the stage: what's going on with your camera and microphone, and while you're alone, the link to send. Cards,
+   in large type, that say what to do in plain words, and never look like an error */
+.notes {
+  grid-area: notes;
+  justify-self: center;
+  display: grid;
+  gap: 0.5rem;
+  inline-size: min(44rem, 100% - 2 * var(--page-inline));
+  margin-block-end: 0.75rem;
+
+  &:empty {
+    display: none;
+  }
+
+  & .note {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem 1rem;
+    padding: 0.9rem 1rem;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-l);
+    background: var(--solid);
+    box-shadow: var(--shadow);
+    font-size: 1.05rem;
+    line-height: 1.4;
+
+    & p {
+      flex: 1 1 16rem;
+      margin: 0;
+      text-wrap: pretty;
+    }
+
+    & .button {
+      flex: 0 0 auto;
+    }
+  }
+
+  & .asking {
+    border-color: var(--accent);
+  }
+}
+
+.choices {
+  display: grid;
+  gap: 0.75rem;
+}
+
+/* This device's camera: the video over its initial, the level along its foot, and its toggles over it */
+.preview {
+  position: relative;
+  display: grid;
+  place-items: center;
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border-radius: var(--radius-l);
+  background: var(--stage);
+  color: var(--on-stage);
+  box-shadow: var(--shadow);
+
+  & video {
+    position: absolute;
+    inset: 0;
+  }
+
+  & > .icon {
+    inline-size: 30%;
+    block-size: 30%;
+    opacity: 0.35;
+  }
+
+  & .level {
+    position: absolute;
+    inset: auto 0 0;
+    block-size: 0.25rem;
+    background: var(--positive);
+    transform-origin: left;
+    scale: var(--level, 0) 1;
+    transition: scale 80ms linear;
+  }
+
+  & .toggles {
+    position: absolute;
+    inset: auto 0 0.75rem;
+    display: flex;
+    justify-content: center;
+    gap: 1rem;
+  }
 }
 
 video {
   display: block;
-  width: 100%;
-  height: 100%;
+  inline-size: 100%;
+  block-size: 100%;
   object-fit: cover;
-  background: black;
-  border-radius: 8px;
 
   &.mirrored {
-    transform: scaleX(-1);
+    scale: -1 1;
   }
 }
 
-.lobby {
-  display: grid;
-  gap: 12px;
-  max-width: 28em;
-  margin: 0 auto;
-}
-
-.devices {
-  display: grid;
-  gap: 8px;
-
-  .preview {
-    aspect-ratio: 16 / 9;
-  }
-
-  meter {
-    width: 100%;
-  }
-}
-
-.device,
-.name {
-  display: grid;
-  gap: 4px;
-  font-size: 14px;
-}
-
-.switches {
-  display: flex;
-  gap: 8px;
-
-  .off {
-    opacity: 0.6;
-  }
-}
+/* The call: the stage over the controls, or beside them in a phone's landscape, where height is short */
 
 .call {
+  position: relative;
   display: grid;
-  grid-template-rows: 1fr auto;
-  gap: 12px;
-  height: 100%;
+  grid-template:
+    "stage" minmax(0, 1fr)
+    "notes" auto
+    "controls" auto / minmax(0, 1fr);
+  block-size: 100%;
+  padding-block-start: 0.25rem;
 }
 
 .stage {
+  grid-area: stage;
+  container: stage / size;
   position: relative;
-  overflow: hidden;
-  min-height: 0;
+  display: grid;
+  margin: 0 var(--page-inline) 0.75rem;
+  /* Between tiles, and from the stage's edge to the tile over it: read by the grid */
+  column-gap: clamp(4px, 1.5cqmin, 12px);
 }
 
 .tile {
+  --inset: clamp(6px, 2cqmin, 14px);
+
   position: absolute;
-  --transition-time: 0.5s;
+  inset: 0 auto auto 0;
+  container-type: inline-size;
+  display: grid;
+  place-items: center;
+  inline-size: var(--width, 0px);
+  aspect-ratio: var(--aspect);
+  margin: 0;
+  overflow: hidden;
+  border-radius: var(--radius-m);
+  background: var(--stage);
+  color: var(--on-stage);
+  box-shadow: var(--shadow);
+  translate: var(--x, 0px) var(--y, 0px);
   transition:
-    left var(--transition-time) ease-in-out,
-    top var(--transition-time) ease-in-out,
-    width var(--transition-time) ease-in-out,
-    height var(--transition-time) ease-in-out;
-  border-radius: 8px;
-  outline: 2px solid #2196f3;
+    translate 450ms var(--ease),
+    inline-size 450ms var(--ease),
+    opacity 300ms;
 
-  &.self {
-    outline-color: #4caf50;
+  @starting-style {
+    opacity: 0;
   }
 
-  .name,
-  .waiting {
+  & video {
     position: absolute;
-    left: 8px;
-    bottom: 8px;
-    padding: 2px 8px;
-    border-radius: 4px;
-    font-size: 12px;
-    color: white;
-    background: rgb(0 0 0 / 0.5);
+    inset: 0;
   }
 
-  .waiting {
-    left: auto;
-    right: 8px;
+  /* Yours, with one other person: small, in the stage's corner, about as big whatever its shape */
+  &.over {
+    z-index: 1;
+    inline-size: calc(clamp(4.5rem, 24cqmin, 10rem) * sqrt(var(--aspect)));
+    translate: calc(100cqi - 100% - var(--inset)) calc(100cqb - 100% - var(--inset));
+    outline: 1.5px solid oklch(100% 0 0 / 30%);
+    box-shadow: 0 8px 28px oklch(0% 0 0 / 0.4);
   }
 
-  .refused {
-    top: 8px;
-    bottom: auto;
-    left: 8px;
-    background: rgb(160 0 0 / 0.8);
+  /* Their initial, under their video, so it shows wherever there's no video */
+  & .initial {
+    display: grid;
+    place-items: center;
+    inline-size: clamp(2.5rem, 28cqi, 7rem);
+    aspect-ratio: 1;
+    border-radius: 50%;
+    background: color-mix(in oklch, var(--on-stage) 12%, transparent);
+    font-size: clamp(1.1rem, 12cqi, 3rem);
+    font-weight: 700;
+  }
+
+  & figcaption,
+  & .badge {
+    position: absolute;
+    display: flex;
+    align-items: center;
+    gap: 0.3em;
+    max-inline-size: calc(100% - 1rem);
+    padding: 0.2em 0.65em;
+    border-radius: 999px;
+    background: var(--scrim);
+    backdrop-filter: blur(0.5rem);
+    font-size: clamp(0.8rem, 5cqi, 1rem);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+
+  & figcaption {
+    inset: auto auto 0.5rem 0.5rem;
+
+    & .name {
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+  }
+
+  & .badge {
+    inset: 0.5rem auto auto 0.5rem;
+
+    &.problem {
+      background: var(--danger);
+      color: var(--on-danger);
+    }
+  }
+
+  /* Why a connection isn't verified, in its initial's place, where there's room to say */
+  &:has(.why) .initial {
+    display: none;
+  }
+
+  & .why {
+    margin: 0 0.75rem;
+    padding: 0.6rem 0.8rem;
+    border-radius: var(--radius-s);
+    background: var(--scrim);
+    backdrop-filter: blur(0.5rem);
+    font-size: 0.8rem;
+    text-align: center;
+    text-wrap: balance;
   }
 }
 
-.toolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: start;
-  gap: 8px;
-
-  position: relative;
-
-  .panel {
-    position: absolute;
-    bottom: calc(100% + 8px);
-    left: 0;
-    z-index: 10;
-    display: grid;
-    gap: 8px;
-    width: min(28em, 100%);
-    max-height: 70vh;
-    overflow: auto;
-    padding: 12px;
-    border-radius: 8px;
-    background: canvas;
-    box-shadow: 0 4px 24px rgb(0 0 0 / 0.4);
+@container (inline-size < 15rem) {
+  .tile .why {
+    display: none;
   }
 
-  .leave {
-    margin-left: auto;
+  .tile:has(.why) .initial {
+    display: grid;
+  }
+}
+
+/* Yours offers your name, quietly, and takes it in place */
+.add-name {
+  position: relative;
+  padding: 0 0 0 0.35em;
+  border: none;
+  border-inline-start: 1px solid color-mix(in oklch, var(--on-stage) 35%, transparent);
+  margin-inline-start: 0.2em;
+  background: none;
+  font-weight: 500;
+  color: color-mix(in oklch, var(--on-stage) 85%, transparent);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+
+  &::after {
+    content: "";
+    position: absolute;
+    inset: min(0px, (100% - var(--tap)) / 2);
+  }
+}
+
+.tile figcaption:has(.name-field) {
+  inset-inline-end: 0.5rem;
+
+  & .name {
+    flex: none;
+  }
+}
+
+.name-field.name-field {
+  min-block-size: 2rem;
+  inline-size: 100%;
+  padding: 0.15rem 0.6rem;
+  border-color: color-mix(in oklch, var(--on-stage) 40%, transparent);
+  border-radius: 999px;
+  background: oklch(0% 0 0 / 35%);
+  color: var(--on-stage);
+}
+
+/* The others' sound, which the browser won't play until a tap: one large button over the whole stage */
+.hear {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: 0.75rem;
+  border: none;
+  border-radius: var(--radius-l);
+  background: oklch(15% 0.02 278 / 70%);
+  backdrop-filter: blur(0.5rem);
+  color: oklch(98% 0 0);
+  font-size: clamp(1.4rem, 7cqmin, 2.25rem);
+  font-weight: 750;
+  letter-spacing: -0.01em;
+
+  & .icon {
+    inline-size: clamp(3rem, 18cqmin, 6rem);
+    block-size: clamp(3rem, 18cqmin, 6rem);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tile {
+    transition: none;
+  }
+
+  .icon-pending {
+    animation: none;
+  }
+}
+
+/* The controls: a sheet at the foot of the screen, as notunh's, then a dock floating over it where there's room */
+
+.controls {
+  grid-area: controls;
+  display: flex;
+  justify-content: space-evenly;
+  gap: 0.25rem;
+  padding: 0.75rem var(--page-inline) max(0.75rem, env(safe-area-inset-bottom));
+  border-radius: var(--radius-l) var(--radius-l) 0 0;
+  background: var(--solid);
+  box-shadow: var(--shadow);
+}
+
+@container main (inline-size >= 40rem) and (block-size >= 32rem) {
+  .controls {
+    justify-self: center;
+    gap: 1rem;
+    margin-block-end: max(1rem, env(safe-area-inset-bottom));
+    padding: 0.6rem 1rem;
+    border: 1px solid var(--rule);
+    border-radius: var(--radius-l);
+    background: var(--surface);
+    backdrop-filter: blur(1.5rem);
+  }
+}
+
+/* A round control with its state in words under it: on, off (filled, as FaceTime's), a problem, or Leave */
+.control {
+  /* As wide as its words, shrinking to a finger's width on the narrowest phones, where long words are cut short */
+  flex: 0 1 auto;
+  display: grid;
+  justify-items: center;
+  gap: 0.25rem;
+  min-inline-size: var(--tap);
+  padding: 0;
+  border: none;
+  background: none;
+
+  & .disc {
+    display: grid;
+    place-items: center;
+    inline-size: clamp(var(--tap), 12cqi, 3.25rem);
+    aspect-ratio: 1;
+    border: 1px solid var(--rule);
+    border-radius: 50%;
+    background: var(--raised);
+    font-size: 1.15rem;
+    transition:
+      background 150ms,
+      color 150ms;
+  }
+
+  & .label {
+    font-size: 0.875rem;
+    font-weight: 600;
+    color: var(--ink);
+    max-inline-size: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  &:hover .disc {
+    border-color: var(--muted);
+  }
+
+  &.off .disc {
+    border-color: var(--ink);
+    background: var(--ink);
+    color: var(--paper);
+  }
+
+  &.problem .disc {
+    border-color: var(--danger);
+    background: color-mix(in oklch, var(--danger) 14%, transparent);
+    color: var(--danger);
+  }
+
+  &.problem .label {
+    color: var(--danger);
+  }
+
+  &.leave .disc {
+    border-color: var(--danger);
+    background: var(--danger);
+    color: var(--on-danger);
+  }
+}
+
+/* Over the preview's video, the controls' words are light, whatever they say, and on is a dark glass */
+.preview .control {
+  & .label {
+    color: var(--on-stage);
+    text-shadow: 0 1px 3px oklch(0% 0 0 / 60%);
+  }
+
+  &.on .disc {
+    border-color: oklch(100% 0 0 / 20%);
+    background: var(--scrim);
+    color: var(--on-stage);
+    backdrop-filter: blur(0.75rem);
+  }
+
+  &.problem .disc {
+    background: color-mix(in oklch, var(--danger) 30%, transparent);
+    color: var(--on-stage);
+  }
+}
+
+/* What ringing said, over the stage's foot for a moment, from a live region that's always there, so it's read out */
+.toast {
+  position: absolute;
+  inset: auto 0 calc(6rem + env(safe-area-inset-bottom));
+  justify-self: center;
+  inline-size: fit-content;
+  margin-inline: auto;
+  padding: 0.5rem 1rem;
+  border-radius: 999px;
+  background: var(--solid);
+  box-shadow: var(--shadow);
+  font-size: 0.9rem;
+  pointer-events: none;
+  opacity: 0;
+  translate: 0 0.5rem;
+  transition:
+    opacity 200ms,
+    translate 200ms var(--ease);
+
+  &.shown {
+    opacity: 1;
+    translate: none;
+  }
+}
+
+/* More, as a sheet up from the foot, and a card in the middle where there's room */
+
+.sheet {
+  inline-size: 100%;
+  max-inline-size: 100%;
+  max-block-size: min(88dvh, 48rem);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: auto 0 0;
+  padding: 0;
+  border: none;
+  border-radius: var(--radius-l) var(--radius-l) 0 0;
+  background: var(--solid);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+  translate: 0 0;
+  transition:
+    translate 300ms var(--ease),
+    overlay 300ms allow-discrete,
+    display 300ms allow-discrete;
+
+  @starting-style {
+    translate: 0 100%;
+  }
+
+  &:not([open]) {
+    translate: 0 100%;
+  }
+
+  &::backdrop {
+    background: oklch(0% 0 0 / 35%);
+  }
+}
+
+@container page (inline-size >= 40rem) {
+  .sheet {
+    inline-size: min(30rem, 100% - 2rem);
+    margin: auto;
+    border-radius: var(--radius-l);
+  }
+}
+
+.sheet-body {
+  display: grid;
+  gap: 1rem;
+  padding: 1rem var(--page-inline) max(1.25rem, env(safe-area-inset-bottom));
+
+  & .preview {
+    aspect-ratio: 16 / 9;
+    box-shadow: none;
+  }
+
+  & .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+}
+
+.sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+
+  & h2 {
+    font-size: 1.25rem;
+    letter-spacing: -0.02em;
+  }
+}
+
+/* A setting with its words beside a switch */
+.switch {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 1rem;
+  cursor: pointer;
+
+  & > span {
+    display: grid;
+    font-size: 0.9rem;
+  }
+
+  & input {
+    appearance: none;
+    position: relative;
+    inline-size: 3rem;
+    block-size: 1.75rem;
+    margin: 0;
+    border-radius: 999px;
+    background: color-mix(in oklch, var(--muted) 45%, var(--raised));
+    transition: background 150ms;
+
+    &::before {
+      content: "";
+      position: absolute;
+      inset: 0.2rem auto 0.2rem 0.2rem;
+      aspect-ratio: 1;
+      border-radius: 50%;
+      background: white;
+      box-shadow: 0 1px 3px oklch(0% 0 0 / 30%);
+      transition: translate 150ms var(--ease);
+    }
+
+    &:checked {
+      background: var(--positive);
+
+      &::before {
+        translate: 1.25rem;
+      }
+    }
+  }
+}
+
+/* A sentence in place of the call, after leaving or when it can't be joined, with at most one big thing to do */
+.message {
+  justify-items: center;
+  gap: 1.5rem;
+  inline-size: min(30rem, 100% - 2 * var(--page-inline));
+  margin: clamp(2rem, 16cqi, 8rem) auto 0;
+  padding: clamp(1.5rem, 8cqi, 2.5rem);
+  text-align: center;
+}
+
+/* A phone on its side: the controls in a rail beside the stage, still each with its word */
+@container main (aspect-ratio > 3 / 2) and (block-size < 32rem) {
+  .call {
+    grid-template:
+      "stage controls" minmax(0, 1fr)
+      "notes controls" auto / minmax(0, 1fr) auto;
+    padding-block-start: 0;
+  }
+
+  .controls {
+    flex-direction: column;
+    justify-content: center;
+    margin: 0;
+    padding: 0.5rem max(0.75rem, env(safe-area-inset-right)) max(0.5rem, env(safe-area-inset-bottom)) 0.75rem;
+    gap: 0.25rem;
+    border-radius: var(--radius-l) 0 0 var(--radius-l);
+
+    /* The whole button, word and all, is a finger's size, so the disc can be a little smaller */
+    & .disc {
+      inline-size: 2.5rem;
+      font-size: 1rem;
+    }
+
+    & .label {
+      font-size: 0.75rem;
+    }
+  }
+
+  .stage {
+    margin-inline: max(0.5rem, env(safe-area-inset-left)) 0.5rem;
+    margin-block-end: max(0.5rem, env(safe-area-inset-bottom));
   }
 }
